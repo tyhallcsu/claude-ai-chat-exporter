@@ -100,7 +100,7 @@ function load(opts = {}) {
   const fetchCalls = [];
   const ctx = {
     console: { log() {}, warn() {}, error() {}, debug() {} },
-    setTimeout: clock ? clock.setTimeout : (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+    setTimeout: clock ? clock.setTimeout : (fn, ms) => setTimeout(fn, ms),
     clearTimeout: clock ? clock.clearTimeout : clearTimeout,
     Promise, Date: clock ? clock.Date : Date, JSON, Map, Set, Array, Object, String, Number, Math, RegExp, Error,
     Blob: class { constructor(parts, init) { this.parts = parts; this.type = init?.type; } },
