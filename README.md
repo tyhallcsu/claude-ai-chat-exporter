@@ -191,7 +191,9 @@ Shipped in v2026.09.29.3: [options-panel author credit and UI refresh (#8)](http
 
 Start with an existing issue or [open a focused issue](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/new). Use synthetic fixtures when working on extraction and formatting. Keep changes small and include reproduction steps and validation results in the PR. Do not attach real chat exports or authentication material.
 
-Run `npm test` (Node 20+, no dependencies) for the offline regression suite, and `node --check claude-ai-chat-exporter.user.js` for a syntax check. Neither proves live Claude compatibility; broader fidelity coverage is tracked in #26.
+Run `npm test` (Node 22+, no dependencies) for the offline regression suite, and `node --check claude-ai-chat-exporter.user.js` for a syntax check. CI runs both on every push and pull request.
+
+The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clipboard, DOM, timers and `GM_*` APIs, and uses synthetic fixtures in `test/fixtures/`. It makes no network requests and uses no real conversations. It covers owned and shared response shapes, flat and branched threads, all three formats, hostile-text escaping, attachment fences, preferences, clipboard failures, DOM-fallback timeouts and restoration, and the usage tracker. Known bugs are kept as `todo` tests with a note. It does not prove live Claude compatibility, and there is no real-browser smoke test yet.
 
 ## Changelog
 
