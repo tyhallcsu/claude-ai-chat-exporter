@@ -107,7 +107,7 @@ test('shared chat: failures surface specific errors and never use the DOM fallba
 test('owned chat: API failure without copy buttons reports a clear error', async () => {
   const cases = [
     [{ fetch: async () => jsonRes(404, {}) },
-      'API returned 404 for this chat (scheduled-task chats use a newer API) and no copy buttons were found.'],
+      'API returned 404 for this chat, the RPC route failed (GetConversationTree 404, GetConversation 404) and no copy buttons were found.'],
     [{ fetch: async () => jsonRes(500, {}) }, 'API returned 500 for this chat and no copy buttons were found.'],
     [{ cookie: '' }, 'API unavailable and no copy buttons found on page.'],
     [{ fetch: async () => { throw new TypeError('offline'); } }, 'API unavailable and no copy buttons found on page.'],
