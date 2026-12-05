@@ -18,7 +18,7 @@ const EXPORTS = [
   'createButton', 'togglePanel',
   'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
-  'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'refreshUsage', 'renderUsage', 'USAGE',
+  'normalizeUsage', 'usageLevel', 'buildBridgePayload', 'bridgeThrottleOk', 'hashOrgId', 'sendUsageToTracker', 'BRIDGE', 'formatReset', 'fetchUsage', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 
 // Virtual clock: setTimeout callbacks run in due order on the macrotask queue,
@@ -127,6 +127,8 @@ function load(opts = {}) {
       querySelector: opts.querySelector ?? (() => null),
       querySelectorAll: opts.querySelectorAll ?? (() => []),
     },
+    crypto: require('node:crypto').webcrypto,
+    TextEncoder, Uint8Array,
     navigator: { clipboard: opts.clipboard },
     fetch: async (url, init) => {
       fetchCalls.push(url);
@@ -137,6 +139,7 @@ function load(opts = {}) {
     GM_setValue: opts.GM_setValue ?? ((k, v) => { store.set(k, v); }),
     GM_notification: (n) => { notifications.push(n); },
     GM_registerMenuCommand() {},
+    ...(opts.GM_xmlhttpRequest ? { GM_xmlhttpRequest: opts.GM_xmlhttpRequest } : {}),
     GM_setClipboard: 'GM_setClipboard' in opts ? opts.GM_setClipboard : () => {},
   };
   // Capture Blob payloads handed to URL.createObjectURL for download checks.
