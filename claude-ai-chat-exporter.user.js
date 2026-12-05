@@ -261,9 +261,10 @@
     };
   }
 
-  // `percent` is 0-100. `utilization` is 0-100 or, in some payloads, a 0-1
-  // fraction; it is read as a fraction only when every value in the payload is
-  // <= 1 and at least one is fractional (so a lone "1" stays 1%).
+  // `percent` is 0-100. In limits[], `utilization` is 0-100 or, in some
+  // payloads, a 0-1 fraction; it is read as a fraction only when every value is
+  // <= 1 and at least one is fractional (so a lone "1" stays 1%). The legacy
+  // buckets are always 0-100: early in a window they are all below 1 (0, 0.4).
   function utilizationIsFraction(values) {
     const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
     return nums.length > 0 && nums.every((v) => v <= 1) && nums.some((v) => v > 0 && v < 1);
@@ -304,13 +305,11 @@
     const scoped = Object.keys(raw).filter((k) => /^seven_day_./.test(k));
     const keys = ['five_hour', 'seven_day', ...scoped].filter((k) => raw[k] && typeof raw[k] === 'object' && !Array.isArray(raw[k])
       && (raw[k].utilization == null || typeof raw[k].utilization === 'number'));
-    const fraction = utilizationIsFraction(keys.map((k) => raw[k].utilization));
     return keys.map((key) => {
       const bucket = raw[key];
       const label = key === 'five_hour' ? 'Session' : key === 'seven_day' ? 'Weekly'
         : `Weekly · ${humanizeKey(key.slice('seven_day_'.length))}`;
-      const u = bucket.utilization;
-      return usageRow(key, label, typeof u === 'number' && fraction ? u * 100 : u, bucket.resets_at, 'normal');
+      return usageRow(key, label, bucket.utilization, bucket.resets_at, 'normal');
     });
   }
 
@@ -405,8 +404,9 @@
     }
   }
 
-  // [{ orgId, name, rows }], active org first, or null when nothing loaded.
-  // Orgs whose usage can't be read are skipped.
+  // [{ orgId, name, rows }], active org first, or null when the active org's
+  // usage can't be read (another org's rows must never stand in for it). Other
+  // orgs whose usage can't be read are skipped.
   async function fetchAllUsage() {
     const activeId = getOrgIdFromCookie();
     if (!activeId) return null;
@@ -415,6 +415,7 @@
     const orgs = (await listOrganizations()) ?? [];
     const others = orgs.filter((o) => o.id !== activeId).slice(0, USAGE_MAX_ORGS - 1);
     const results = await Promise.all([activeP, ...others.map((o) => fetchOrgUsage(o.id))]);
+    if (!results[0]) return null;
     const heads = [{ id: activeId, name: orgs.find((o) => o.id === activeId)?.name ?? '' }, ...others];
     const groups = heads.map((o, i) => (results[i] ? { orgId: o.id, name: o.name, rows: results[i] } : null))
       .filter(Boolean);

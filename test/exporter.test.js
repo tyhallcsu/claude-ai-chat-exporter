@@ -384,13 +384,13 @@ test('#91 unknown percent is a "—" row, never 0', () => {
     [['five_hour', 'Session', null, null]]);
 });
 
-test('#91 utilization 0-1 fractions vs 0-100, in limits[] and legacy', () => {
+test('#91 utilization 0-1 fractions vs 0-100 in limits[]; legacy is always 0-100', () => {
   const { api } = load();
   const pct = (raw) => api.normalizeUsage(raw).map((r) => r.percent);
   eq(pct({ limits: [{ kind: 'session', utilization: 0.42 }, { kind: 'weekly_all', utilization: 0.5 }] }), [42, 50]);
   eq(pct({ limits: [{ kind: 'session', utilization: 42 }, { kind: 'weekly_all', utilization: 0.5 }] }), [42, 1]);
   eq(pct({ limits: [{ kind: 'session', percent: 42 }] }), [42]);
-  eq(pct({ five_hour: { utilization: 0.25 }, seven_day: { utilization: 0.5 } }), [25, 50]);
+  eq(pct({ five_hour: { utilization: 0.25 }, seven_day: { utilization: 0.6 } }), [0, 1]);
   eq(pct({ five_hour: { utilization: 25 }, seven_day: { utilization: 1 } }), [25, 1]);
   eq(pct({ five_hour: { utilization: 1 } }), [1]);
 });
