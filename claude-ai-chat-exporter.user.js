@@ -409,20 +409,55 @@
       ? { ...raw, ...raw.message } : raw;
   }
 
+  // Connect JSON omits empty repeated fields, so a message with no content
+  // blocks has no content key at all; only the sender is required per item.
   function looksLikeRpcMessage(raw) {
     const m = unwrapRpcMessage(raw);
-    return !!m && typeof m === 'object' && (m.sender ?? m.role ?? m.author) != null
-      && (m.content ?? m.contentBlocks ?? m.text) != null;
+    return !!m && typeof m === 'object' && (m.sender ?? m.role ?? m.author) != null;
   }
 
-  // First array whose items all look like messages, breadth-first.
+  function hasRpcContent(raw) {
+    const m = unwrapRpcMessage(raw);
+    return (m.content ?? m.contentBlocks ?? m.text) != null;
+  }
+
+  function isRpcMessageList(v) {
+    return Array.isArray(v) && v.length > 0 && v.every(looksLikeRpcMessage) && v.some(hasRpcContent);
+  }
+
+  function rpcUuid(m) {
+    return m.uuid ?? m.messageUuid ?? m.id ?? null;
+  }
+
+  // Flattens nested {message, children} nodes depth-first. Children given as
+  // uuid strings are skipped (their nodes appear elsewhere in the list); a
+  // message seen twice is kept once; a missing parent uuid is filled in from
+  // the enclosing node. The output is seeded from the input array (slice) so
+  // it shares the response's realm.
+  function flattenRpcTree(nodes, parentUuid = null, out = nodes.slice(0, 0), seen = new Set()) {
+    for (const node of nodes) {
+      if (!looksLikeRpcMessage(node)) continue;
+      const m = unwrapRpcMessage(node);
+      const uuid = rpcUuid(m);
+      if (uuid != null && seen.has(uuid)) continue;
+      if (uuid != null) seen.add(uuid);
+      const hasParent = (m.parentMessageUuid ?? m.parent_message_uuid ?? m.parentUuid ?? m.parentId) != null;
+      out.push(parentUuid != null && !hasParent ? { ...m, parentMessageUuid: parentUuid } : node);
+      if (Array.isArray(node.children)) flattenRpcTree(node.children, uuid, out, seen);
+    }
+    return out;
+  }
+
+  // First message list (or tree root node), breadth-first.
   function findRpcMessages(root) {
     const queue = [[root, 0]];
     while (queue.length) {
       const [node, depth] = queue.shift();
       if (!node || typeof node !== 'object' || depth > 5) continue;
+      if (!Array.isArray(node) && Array.isArray(node.children) && looksLikeRpcMessage(node)
+        && hasRpcContent(node)) return flattenRpcTree([node], null, node.children.slice(0, 0));
       for (const v of Object.values(node)) {
-        if (Array.isArray(v) && v.length && v.every(looksLikeRpcMessage)) return v;
+        if (isRpcMessageList(v)) return flattenRpcTree(v);
       }
       for (const v of Object.values(node)) {
         if (v && typeof v === 'object' && !Array.isArray(v)) queue.push([v, depth + 1]);
