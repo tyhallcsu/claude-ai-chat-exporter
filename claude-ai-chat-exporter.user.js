@@ -314,14 +314,18 @@
   }
 
   // Maps a /usage response onto [{ key, label, percent|null, resetsAt, severity }].
-  // limits[] is read first, then the legacy buckets. Never throws: anything
+  // limits[] is read first, then the legacy buckets; legacy also wins when it
+  // has a known percent and limits[] has none. Never throws: anything
   // unrecognised yields [].
   function normalizeUsage(raw) {
     try {
       const list = Array.isArray(raw?.limits) ? raw.limits : [];
       const fraction = utilizationIsFraction(list.map((l) => (typeof l?.percent === 'number' ? NaN : l?.utilization)));
       const limits = dedupeUsageRows(list.map((l) => limitToRow(l, fraction)).filter(Boolean));
-      return limits.length ? limits : dedupeUsageRows(legacyUsageRows(raw));
+      const legacy = dedupeUsageRows(legacyUsageRows(raw));
+      const known = (rows) => rows.some((r) => r.percent !== null);
+      if (!known(limits) && known(legacy)) return legacy;
+      return limits.length ? limits : legacy;
     } catch {
       return [];
     }
