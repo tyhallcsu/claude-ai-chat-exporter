@@ -18,7 +18,7 @@ const EXPORTS = [
   'createButton', 'togglePanel',
   'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
-  'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'refreshUsage', 'renderUsage', 'USAGE',
+  'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 
 // Virtual clock: setTimeout callbacks run in due order on the macrotask queue,
