@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use the
 script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
+## [Unreleased]
+
+### Added
+- Scheduled-task chats: when the conversation API returns 404 (or 403), the exporter tries claude.ai's ConversationService RPC route (`/claudeai-rpc/…ConversationService/<Method>`, Connect JSON) before the copy-button fallback, so thinking, tool use and attachments can be exported. Method names are read from the page's own scripts, with `GetConversationTree` / `GetConversation` as fallbacks; only read-style methods are called. The request/response shape is unconfirmed (see `docs/notes/rpc-route.md`).
+- When both API routes fail, the status toast and final error name the failed routes (for example "the RPC route failed (GetConversationTree 404, GetConversation 404)").
+- Offline tests for RPC method discovery, route selection and response mapping.
+
 ## [2026.12.04.1] - 2026-12-04
 
 ### Fixed

@@ -49,7 +49,9 @@
   };
 
   // chatApiStatus: HTTP status of the last non-ok chat API response, or null.
-  const STATE = { isExporting: false, chatApiStatus: null };
+  // rpcFailures: '<Method> <outcome>' for each RPC method tried this export.
+  // rpcMethods: cached promise of the RPC method names to try.
+  const STATE = { isExporting: false, chatApiStatus: null, rpcFailures: [], rpcMethods: null };
 
   // Usage-limit cache: rows is null until a fetch succeeds (and after a failure).
   const USAGE = { rows: null, fetchedAt: 0, lastAttempt: 0, inflight: null };
@@ -171,13 +173,296 @@
       const res = await apiFetch(url);
       if (!res.ok) {
         STATE.chatApiStatus = res.status;
-        return null;
+        return RPC_RETRY_STATUSES.includes(res.status) ? await fetchChatViaRpc(orgId, conversationId) : null;
       }
       return await res.json();
     } catch (e) {
       console.warn('[Claude Exporter] API fetch failed:', e);
       return null;
     }
+  }
+
+  // ---------- ConversationService RPC (scheduled-task chats) ----------
+
+  // Scheduled-task chats 404 on the REST endpoint; claude.ai's own page loads
+  // them over Connect RPC. The method name and message shapes are unconfirmed
+  // (docs/notes/rpc-route.md), so method names are read from the page's own
+  // bundles, a few request shapes are tried, and the response is mapped
+  // tolerantly. Only read-style method names are ever called.
+  const RPC_SERVICE = 'anthropic.bard.api.v1alpha.ConversationService';
+  const RPC_BASE = `/claudeai-rpc/${RPC_SERVICE}/`;
+  const RPC_FALLBACK_METHODS = ['GetConversationTree', 'GetConversation'];
+  const RPC_RETRY_STATUSES = [403, 404];
+  const RPC_MAX_METHODS = 4;
+  const RPC_MAX_CALLS = 12;
+  const RPC_MAX_SCRIPTS = 40;
+  const RPC_READ_VERB = /^(Get|BatchGet|List|Read|Fetch|Load)(?=[A-Z])/;
+  const RPC_WRITE_WORD = /Create|Update|Delete|Set|Send|Rename|Move|Star|Archive|Share|Append|Write|Edit|Retry|Cancel|Stop|Mark|Patch|Put|Upsert|Remove|Add|Restore|Submit|Run|Start|Pin|Hide|Report/;
+
+  function isReadOnlyRpcMethod(name) {
+    return RPC_READ_VERB.test(name) && !RPC_WRITE_WORD.test(name.replace(RPC_READ_VERB, ''));
+  }
+
+  // Method names for ConversationService found in bundle text, either as a
+  // "…ConversationService/<Method>" path or in a connect-es service table
+  // (typeName:"…ConversationService",methods:{…:{name:"<Method>",…}}).
+  function parseRpcMethods(text) {
+    const src = String(text ?? '');
+    const found = new Set();
+    for (const m of src.matchAll(/ConversationService\/([A-Z][A-Za-z0-9]*)/g)) found.add(m[1]);
+    const needle = `"${RPC_SERVICE}"`;
+    for (let at = src.indexOf(needle); at >= 0; at = src.indexOf(needle, at + 1)) {
+      let chunk = src.slice(at + needle.length, at + 20000);
+      const next = chunk.indexOf('typeName');
+      if (next >= 0) chunk = chunk.slice(0, next);
+      for (const m of chunk.matchAll(/name:\s*["']([A-Z][A-Za-z0-9]*)["']/g)) found.add(m[1]);
+    }
+    return [...found];
+  }
+
+  // Read-only, transcript-shaped names first; list-of-conversations methods
+  // can't return a transcript and are dropped.
+  function rankRpcMethods(names) {
+    const score = (n) => (/Tree/.test(n) ? 4 : 0) + (/Messages|Transcript/.test(n) ? 3 : 0)
+      + (n === 'GetConversation' ? 2 : 0) + (n.startsWith('Get') ? 1 : 0);
+    return [...new Set(names)]
+      .filter((n) => isReadOnlyRpcMethod(n) && /Conversation|Message|Transcript|Tree|Chat/.test(n)
+        && !/^List\w*Conversations$/.test(n))
+      .sort((a, b) => score(b) - score(a));
+  }
+
+  function isSameSiteScript(src) {
+    if (/^\/(?!\/)/.test(src)) return true;
+    const host = src.match(/^https:\/\/([^/]+)\//)?.[1];
+    return !!host && (host === window.location.host || /(^|\.)claude\.ai$/.test(host));
+  }
+
+  // Scans inline scripts and same-site bundles already loaded by the page
+  // (usually served from cache). The result is cached for the page's lifetime.
+  function discoverRpcMethods() {
+    STATE.rpcMethods ??= (async () => {
+      let found = [];
+      try {
+        const scripts = [...document.querySelectorAll('script')];
+        for (const s of scripts) {
+          if (!s.getAttribute('src')) found.push(...parseRpcMethods(s.textContent));
+        }
+        const srcs = scripts.map((s) => s.getAttribute('src')).filter((s) => s && isSameSiteScript(s));
+        for (const src of srcs.slice(0, RPC_MAX_SCRIPTS)) {
+          if (rankRpcMethods(found).length) break;
+          try {
+            const res = await fetch(src, { credentials: 'same-origin' });
+            if (!res.ok) continue;
+            const text = await res.text();
+            if (text.includes('ConversationService')) found.push(...parseRpcMethods(text));
+          } catch (e) {
+            debug('bundle scan failed:', src, e?.message ?? e);
+          }
+        }
+      } catch (e) {
+        debug('rpc discovery failed:', e?.message ?? e);
+      }
+      // Names seen in the page's code outrank the hardcoded guesses.
+      const discovered = rankRpcMethods(found);
+      return [...discovered, ...RPC_FALLBACK_METHODS.filter((m) => !discovered.includes(m))]
+        .slice(0, RPC_MAX_METHODS);
+    })();
+    return STATE.rpcMethods;
+  }
+
+  // Request field names are unconfirmed; Connect JSON uses lowerCamelCase.
+  function rpcRequestBodies(orgId, conversationId) {
+    return [
+      { organizationUuid: orgId, conversationUuid: conversationId },
+      { organizationId: orgId, conversationId },
+      { conversationUuid: conversationId },
+      { conversationId },
+    ];
+  }
+
+  async function rpcCall(method, body) {
+    const res = await fetch(RPC_BASE + method, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1' },
+      body: JSON.stringify(body),
+    });
+    let json = null;
+    try { json = await res.json(); } catch { /* non-JSON body */ }
+    return { status: res.status, ok: res.ok, json };
+  }
+
+  // Tries each candidate method with each request shape. A Connect
+  // "unimplemented" (or a plain 404/501 without a Connect error body) means
+  // the method doesn't exist, so its other shapes are skipped; other errors
+  // try the next shape. Each method's last outcome goes to STATE.rpcFailures.
+  async function fetchChatViaRpc(orgId, conversationId) {
+    let calls = 0;
+    for (const method of await discoverRpcMethods()) {
+      let outcome = 'not tried';
+      for (const body of rpcRequestBodies(orgId, conversationId)) {
+        if (calls++ >= RPC_MAX_CALLS) break;
+        let r;
+        try {
+          r = await rpcCall(method, body);
+        } catch (e) {
+          outcome = 'network error';
+          break;
+        }
+        if (r.ok) {
+          const data = r.json ? normalizeRpcConversation(r.json, conversationId) : null;
+          if (data?.chat_messages.length) return data;
+          outcome = r.json ? 'no messages' : 'non-JSON';
+          continue;
+        }
+        const code = typeof r.json?.code === 'string' ? r.json.code : null;
+        outcome = code ? `${r.status} ${code}` : String(r.status);
+        if (r.status === 401 || code === 'unauthenticated') {
+          STATE.rpcFailures.push(`${method} ${outcome}`);
+          return null;
+        }
+        if (code === 'unimplemented' || (!code && [404, 405, 415, 501].includes(r.status))) break;
+      }
+      STATE.rpcFailures.push(`${method} ${outcome}`);
+    }
+    return null;
+  }
+
+  // ---------- RPC response mapping ----------
+
+  const RPC_BLOCK_KINDS = ['text', 'thinking', 'tool_use', 'tool_result', 'image'];
+
+  // 'toolUse' / 'CONTENT_TYPE_TOOL_USE' / 'tool_use' -> 'tool_use'
+  function rpcKind(t) {
+    return String(t ?? '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+      .replace(/^(content_(block_)?type_|block_type_|type_)/, '');
+  }
+
+  function rpcSender(v) {
+    const s = String(v ?? '').toLowerCase();
+    if (/human|user/.test(s)) return 'human';
+    if (/assistant|model|claude/.test(s)) return 'assistant';
+    return s || 'unknown';
+  }
+
+  // RFC 3339 string (proto JSON), {seconds,nanos}, or epoch seconds/ms.
+  function rpcTime(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'string' && !/^\d+$/.test(v)) return v;
+    const n = typeof v === 'object' ? Number(v.seconds ?? 0) * 1000 + Math.floor(Number(v.nanos ?? 0) / 1e6) : Number(v);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return new Date(n < 1e12 ? n * 1000 : n).toISOString();
+  }
+
+  function parseMaybeJson(v) {
+    if (typeof v !== 'string') return v ?? null;
+    try { return JSON.parse(v); } catch { return v; }
+  }
+
+  // Accepts {type, ...fields} blocks and proto oneof blocks ({toolUse: {...}}).
+  function normalizeRpcBlock(b) {
+    if (typeof b === 'string') return { type: 'text', text: b };
+    if (!b || typeof b !== 'object') return null;
+    let type = b.type != null ? rpcKind(b.type) : null;
+    let body = b;
+    if (!RPC_BLOCK_KINDS.includes(type)) {
+      const key = Object.keys(b).find((k) => k !== 'type' && RPC_BLOCK_KINDS.includes(rpcKind(k))
+        && b[k] && typeof b[k] === 'object');
+      if (key) {
+        type = rpcKind(key);
+        body = b[key];
+      } else if (typeof b.text === 'string') {
+        type = 'text';
+      }
+    }
+    switch (type) {
+      case 'text': return { type, text: body.text ?? '' };
+      case 'thinking': return { type, thinking: body.thinking ?? body.text ?? '' };
+      case 'tool_use': return {
+        type, id: body.id ?? null, name: body.name ?? body.toolName ?? 'tool',
+        input: parseMaybeJson(body.input ?? body.inputJson ?? body.arguments),
+      };
+      case 'tool_result': {
+        const content = body.content ?? body.output ?? body.text ?? '';
+        return {
+          type, tool_use_id: body.toolUseId ?? body.tool_use_id ?? null,
+          is_error: !!(body.isError ?? body.is_error),
+          content: Array.isArray(content) ? content.map((c) => normalizeRpcBlock(c) ?? c) : content,
+        };
+      }
+      case 'image': return { type };
+      default: return { ...body, type: type || 'unknown' };
+    }
+  }
+
+  function normalizeRpcAttachment(a) {
+    return {
+      ...a,
+      file_name: a?.fileName ?? a?.file_name ?? a?.name ?? 'attachment',
+      extracted_content: a?.extractedContent ?? a?.extracted_content ?? a?.content ?? '',
+    };
+  }
+
+  // Tree responses may wrap each message as {message: {...}, ...}.
+  function unwrapRpcMessage(raw) {
+    return raw && (raw.sender ?? raw.role) == null && raw.message && typeof raw.message === 'object'
+      ? { ...raw, ...raw.message } : raw;
+  }
+
+  function looksLikeRpcMessage(raw) {
+    const m = unwrapRpcMessage(raw);
+    return !!m && typeof m === 'object' && (m.sender ?? m.role ?? m.author) != null
+      && (m.content ?? m.contentBlocks ?? m.text) != null;
+  }
+
+  // First array whose items all look like messages, breadth-first.
+  function findRpcMessages(root) {
+    const queue = [[root, 0]];
+    while (queue.length) {
+      const [node, depth] = queue.shift();
+      if (!node || typeof node !== 'object' || depth > 5) continue;
+      for (const v of Object.values(node)) {
+        if (Array.isArray(v) && v.length && v.every(looksLikeRpcMessage)) return v;
+      }
+      for (const v of Object.values(node)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) queue.push([v, depth + 1]);
+      }
+    }
+    return null;
+  }
+
+  function normalizeRpcMessage(raw, i) {
+    const m = unwrapRpcMessage(raw);
+    const blocks = [m.content, m.contentBlocks].find(Array.isArray)
+      ?? [m.text, m.content].filter((t) => typeof t === 'string').slice(0, 1);
+    const files = [m.filesV2, m.files_v2, m.files].find(Array.isArray) ?? [];
+    return {
+      uuid: m.uuid ?? m.messageUuid ?? m.id ?? `rpc-${i}`,
+      parent_message_uuid: m.parentMessageUuid ?? m.parent_message_uuid ?? m.parentUuid ?? m.parentId ?? null,
+      sender: rpcSender(m.sender ?? m.role ?? m.author),
+      index: m.index ?? i,
+      created_at: rpcTime(m.createdAt ?? m.created_at ?? m.createTime),
+      content: blocks.map(normalizeRpcBlock).filter(Boolean),
+      attachments: (Array.isArray(m.attachments) ? m.attachments : []).map(normalizeRpcAttachment),
+      files_v2: files.map(normalizeRpcAttachment),
+    };
+  }
+
+  // Maps a ConversationService response onto the REST conversation shape
+  // used by buildActiveThread / resolveTitle / buildJson.
+  function normalizeRpcConversation(raw, conversationId) {
+    if (!raw || typeof raw !== 'object') return null;
+    const conv = [raw.conversation, raw.chatConversation, raw.conversationTree, raw.tree]
+      .find((c) => c && typeof c === 'object' && !Array.isArray(c)) ?? raw;
+    const msgs = findRpcMessages(conv) ?? findRpcMessages(raw) ?? [];
+    return {
+      uuid: conv.uuid ?? conv.conversationUuid ?? conversationId,
+      name: conv.name ?? conv.title ?? raw.name ?? null,
+      model: conv.model ?? raw.model ?? null,
+      chat_messages: msgs.map(normalizeRpcMessage),
+      current_leaf_message_uuid: conv.currentLeafMessageUuid ?? conv.current_leaf_message_uuid
+        ?? raw.currentLeafMessageUuid ?? null,
+    };
   }
 
   // Shared chats (claude.ai/share/<id>) are served as snapshots. Errors are
@@ -590,15 +875,21 @@ ${rows}
     return [];
   }
 
-  function noCopyButtonsMessage(apiStatus) {
+  function noCopyButtonsMessage(apiStatus, rpcFailures = []) {
     if (!apiStatus) return 'API unavailable and no copy buttons found on page.';
-    const hint = apiStatus === 404 ? ' (scheduled-task chats use a newer API)' : '';
-    return `API returned ${apiStatus} for this chat${hint} and no copy buttons were found.`;
+    const hint = apiStatus === 404 && !rpcFailures.length ? ' (scheduled-task chats use a newer API)' : '';
+    const rpc = rpcFailures.length ? `, the RPC route failed (${rpcFailures.join(', ')})` : '';
+    return `API returned ${apiStatus} for this chat${hint}${rpc} and no copy buttons were found.`;
   }
 
-  async function extractViaDomFallback(statusDiv, apiStatus = null) {
+  function fallbackStatusText(apiStatus, rpcFailures = []) {
+    if (!apiStatus) return 'API unavailable — using DOM fallback...';
+    return `REST ${apiStatus}${rpcFailures.length ? ', RPC failed' : ''} — using DOM fallback...`;
+  }
+
+  async function extractViaDomFallback(statusDiv, apiStatus = null, rpcFailures = []) {
     const items = getDomMessageGroups();
-    if (!items.length) throw new Error(noCopyButtonsMessage(apiStatus));
+    if (!items.length) throw new Error(noCopyButtonsMessage(apiStatus, rpcFailures));
 
     if (!navigator.clipboard?.writeText) {
       throw new Error('Clipboard API unavailable — cannot use DOM fallback.');
@@ -1147,6 +1438,7 @@ ${rows}
       if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
       statusDiv.textContent = 'Fetching conversation...';
       STATE.chatApiStatus = null;
+      STATE.rpcFailures = [];
       const data = await fetchConversationData();
       let thread;
 
@@ -1155,8 +1447,8 @@ ${rows}
       if (data?.chat_messages?.length) {
         thread = buildActiveThread(data);
       } else {
-        statusDiv.textContent = 'API unavailable — using DOM fallback...';
-        thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus);
+        statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
+        thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
       }
 
       if (!thread.length) throw new Error('No messages were captured.');

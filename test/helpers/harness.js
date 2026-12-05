@@ -16,6 +16,8 @@ const EXPORTS = [
   'extractViaDomFallback', 'copyToClipboard', 'startExport', 'prefs', 'savePref',
   'sanitizeFilename', 'resolveTitle',
   'createButton', 'togglePanel',
+  'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
+  'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
   'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 
