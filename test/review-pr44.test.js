@@ -39,3 +39,18 @@ test('D2 active org failure never shows another org as the active usage', async 
   assert.ok(activeRows === null || firstGroup === 'org-1',
     `USAGE.rows holds org ${firstGroup}'s usage while the active org is org-1`);
 });
+
+// D3 (round 2): limits[] whose rows all have an unknown percent now wins over
+// legacy buckets that hold real values, so the bar shows "—" / "—" where the
+// base showed Session 30% / Weekly 60% (base dropped null-percent limits and
+// fell back to five_hour / seven_day).
+test('D3 all-unknown limits[] does not hide known legacy usage', () => {
+  const { api } = load();
+  const rows = api.normalizeUsage({
+    limits: [{ kind: 'session', percent: null }, { kind: 'weekly_all', percent: null }],
+    five_hour: { utilization: 30, resets_at: null },
+    seven_day: { utilization: 60, resets_at: null },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.map((r) => [r.label, r.percent]))),
+    [['Session', 30], ['Weekly', 60]]);
+});
