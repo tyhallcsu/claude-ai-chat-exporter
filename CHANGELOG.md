@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use the
 script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
+## [Unreleased]
+
+### Added
+- Usage bar shows every organization on the account (active org first, compact rows under an org-name header); the org list is cached for the page session.
+- Usage rows with an unknown percent show "—" instead of 0%. `utilization` values given as 0-1 fractions are read as percentages.
+
 ## [2026.12.04.1] - 2026-12-04
 
 ### Fixed
