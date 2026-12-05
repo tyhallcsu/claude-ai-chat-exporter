@@ -334,6 +334,7 @@ test('prefs: defaults when GM storage is empty or throws', () => {
   const defaults = {
     format: 'markdown', includeThinking: true, includeToolUse: true, includeAttachments: true,
     includeTimestamps: true, copyInsteadOfDownload: false, showUsageInline: true, showUsageInPanel: true,
+    sendUsageToTracker: false, trackerToken: '',
   };
   assert.deepEqual({ ...load().api.prefs }, defaults);
   const env = load({ GM_getValue: () => { throw new Error('storage unavailable'); } });
