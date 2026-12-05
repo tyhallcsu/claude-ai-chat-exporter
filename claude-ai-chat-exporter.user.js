@@ -14,6 +14,8 @@
 // @grant        GM_setClipboard
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
 // @run-at       document-idle
 // @license      MIT
 // ==/UserScript==
@@ -32,6 +34,8 @@
     copyInsteadOfDownload: false,
     showUsageInline: true,   // usage strip under the chat composer
     showUsageInPanel: true,  // usage section in the options panel
+    sendUsageToTracker: false, // opt-in: POST redacted usage to the local Mac tracker
+    trackerToken: '',        // X-Tracker-Token pasted from the tracker's Settings
   };
 
   const SELECTORS = {
@@ -59,6 +63,11 @@
   const USAGE_REFRESH_MS = 5 * 60 * 1000;
   const USAGE_TICK_MS = 60 * 1000;
   const USAGE_REATTACH_MS = 500;
+
+  // Usage bridge (docs/usage-bridge.md): opt-in POST to a tracker on this Mac.
+  const BRIDGE_URL = 'http://127.0.0.1:47613/v1/usage';
+  const BRIDGE_MIN_INTERVAL_MS = 60 * 1000;
+  const BRIDGE = { lastPost: 0, warned: false };
 
   const prefs = loadPrefs();
 
@@ -571,11 +580,11 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
-  function usageRow(key, label, percent, resetsAt, severity) {
+  function usageRow(key, label, percent, resetsAt, severity, kind = null, model = null) {
     if (typeof percent !== 'number' || !Number.isFinite(percent)) return null;
     return {
       key, label, percent: clampPercent(percent), resetsAt: parseResetDate(resetsAt),
-      severity: typeof severity === 'string' ? severity : 'normal',
+      severity: typeof severity === 'string' ? severity : 'normal', kind, model,
     };
   }
 
@@ -592,7 +601,9 @@
     const kind = typeof limit.kind === 'string' && limit.kind ? limit.kind : 'limit';
     const model = limit.scope?.model;
     const key = [kind, model?.id ?? model?.display_name].filter(Boolean).join(':');
-    return usageRow(key, limitLabel(kind, model), limit.percent, limit.resets_at, limit.severity);
+    const modelName = typeof model?.display_name === 'string' && model.display_name.trim()
+      ? model.display_name.trim() : null;
+    return usageRow(key, limitLabel(kind, model), limit.percent, limit.resets_at, limit.severity, kind, modelName);
   }
 
   // Older response shape: five_hour / seven_day / seven_day_<model> buckets.
@@ -604,7 +615,9 @@
       if (!bucket || typeof bucket !== 'object') return null;
       const label = key === 'five_hour' ? 'Session' : key === 'seven_day' ? 'Weekly'
         : `Weekly · ${humanizeKey(key.slice('seven_day_'.length))}`;
-      return usageRow(key, label, bucket.utilization, bucket.resets_at, 'normal');
+      const scopedModel = key.startsWith('seven_day_') ? key.slice('seven_day_'.length) : null;
+      const kind = key === 'five_hour' ? 'session' : scopedModel ? 'weekly_scoped' : 'weekly_all';
+      return usageRow(key, label, bucket.utilization, bucket.resets_at, 'normal', kind, scopedModel);
     });
   }
 
@@ -649,8 +662,70 @@
     return s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
   }
 
+  function bridgeEnabled() {
+    return prefs.sendUsageToTracker === true && typeof prefs.trackerToken === 'string' && !!prefs.trackerToken.trim();
+  }
+
   function usageEnabled() {
-    return !!(prefs.showUsageInline || prefs.showUsageInPanel);
+    return !!(prefs.showUsageInline || prefs.showUsageInPanel) || bridgeEnabled();
+  }
+
+  // ---------- usage bridge ----------
+
+  // First 12 hex chars of SHA-256(org uuid); null if hashing is unavailable.
+  async function hashOrgId(orgId) {
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(orgId)));
+      return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
+    } catch { return null; }
+  }
+
+  // Redacted payload: only the hashed org id and the limit windows. No cookies,
+  // emails or org names. Returns null if there is nothing valid to send.
+  function buildBridgePayload(rows, orgHash, now = Date.now()) {
+    if (!Array.isArray(rows) || !rows.length || !/^[0-9a-f]{12}$/.test(orgHash ?? '')) return null;
+    const windows = rows.map((r) => ({
+      kind: r.kind ?? 'limit',
+      model: r.model ?? null,
+      percent: r.percent,
+      resetsAt: r.resetsAt instanceof Date && !Number.isNaN(r.resetsAt.getTime()) ? r.resetsAt.toISOString() : null,
+    }));
+    return { v: 1, sentAt: new Date(now).toISOString(), orgId: orgHash, windows };
+  }
+
+  // At most one post per BRIDGE_MIN_INTERVAL_MS.
+  function bridgeThrottleOk(now, lastPost) {
+    return !(now - lastPost < BRIDGE_MIN_INTERVAL_MS);
+  }
+
+  // Fire-and-forget; every failure is silent apart from one debug line.
+  async function sendUsageToTracker(rows) {
+    try {
+      if (!bridgeEnabled() || typeof GM_xmlhttpRequest !== 'function') return false;
+      const now = Date.now();
+      if (!bridgeThrottleOk(now, BRIDGE.lastPost)) return false;
+      const orgId = getOrgIdFromCookie();
+      const payload = orgId ? buildBridgePayload(rows, await hashOrgId(orgId), now) : null;
+      if (!payload) return false;
+      BRIDGE.lastPost = now;
+      const fail = (why) => {
+        if (BRIDGE.warned) return;
+        BRIDGE.warned = true;
+        debug('usage bridge unavailable:', why);
+      };
+      GM_xmlhttpRequest({
+        method: 'POST', url: BRIDGE_URL, timeout: 5000,
+        headers: { 'Content-Type': 'application/json', 'X-Tracker-Token': prefs.trackerToken.trim() },
+        data: JSON.stringify(payload),
+        onload: (r) => { if (r.status < 200 || r.status >= 300) fail(`HTTP ${r.status}`); },
+        onerror: () => fail('connection failed'),
+        ontimeout: () => fail('timeout'),
+      });
+      return true;
+    } catch (e) {
+      try { debug('usage bridge failed:', e?.message ?? e); } catch {}
+      return false;
+    }
   }
 
   // Resolves to usage rows, or null on any failure. Never throws.
@@ -684,6 +759,7 @@
       USAGE.rows = rows;
       USAGE.fetchedAt = rows ? Date.now() : 0;
       renderUsage();
+      if (rows) void sendUsageToTracker(rows);
       return rows;
     });
     return USAGE.inflight;
@@ -1128,6 +1204,7 @@ ${rows}
 }
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) .tce-u-refresh:hover:not(:disabled) { color: var(--tce-use-ok); }
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) .tce-u-refresh:disabled { opacity: .5; cursor: progress; }
+#tyhallcsu-claude-exporter-panel .tce-token { width: 100%; box-sizing: border-box; margin: 2px 0 6px; padding: 5px 8px; font: inherit; font-size: 12px; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 6px; opacity: .8; }
 #tyhallcsu-claude-exporter-panel .tce-usage { display: grid; gap: 7px; margin-bottom: 6px; }
 #tyhallcsu-claude-exporter-panel .tce-usage[hidden] { display: none; }
 #tyhallcsu-claude-exporter-panel .tce-u-row { display: grid; grid-template-columns: 1fr auto auto; gap: 3px 6px; font-size: 12px; }
@@ -1309,6 +1386,16 @@ ${rows}
     ui.usageBox = usageBox;
     syncUsagePanel();
 
+    // Bridge: opt-in, off by default; token comes from the tracker's Settings.
+    const bridgeOpts = el('div');
+    bridgeOpts.append(toggleRow(['sendUsageToTracker', 'Send usage to the Mac tracker'], onUsagePrefChange));
+    const tokenInput = el('input', {
+      type: 'password', className: 'tce-token', value: prefs.trackerToken || '',
+      placeholder: 'Tracker token (from its Settings)', autocomplete: 'off',
+    }, { 'aria-label': 'Tracker token' });
+    tokenInput.addEventListener('change', (e) => { savePref('trackerToken', String(e.target.value ?? '').trim()); onUsagePrefChange(); });
+    bridgeOpts.append(tokenInput);
+
     // Footer links.
     const foot = el('div', { className: 'tce-foot' });
     foot.append(
@@ -1318,7 +1405,7 @@ ${rows}
       el('span', { className: 'tce-hint', textContent: 'Alt+Shift+E' }),
     );
 
-    panel.append(head, fmtLabel, seg, optLabel, opts, usageLabel, usageBox, usageOpts, foot);
+    panel.append(head, fmtLabel, seg, optLabel, opts, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
 
     const onKey = (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
