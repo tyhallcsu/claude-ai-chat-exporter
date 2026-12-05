@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use the
 script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
+## [2026.12.04.1] - 2026-12-04
+
+### Fixed
+- DOM fallback finds claude.ai's current transcript markup. Action bars are now matched by `data-testid` (`user-message-actions` for your messages, `message-actions` for Claude's), with the old `role="group"` "Message actions" bars kept as a legacy fallback. Bars without a copy button, such as a still-streaming turn, are skipped.
+- Scheduled-task chats, whose conversation API call returns 404, export through the copy-button fallback instead of failing with "API unavailable and no copy buttons found on page."
+- When the API fails and no copy buttons are found, the error now includes the HTTP status (for example "API returned 404 for this chat (scheduled-task chats use a newer API) and no copy buttons were found.").
+
+### Added
+- Offline DOM-fallback tests against HTML fixtures of the current and legacy markup.
+
 ## [2026.09.30.1] - 2026-09-30
 
 ### Added
@@ -62,6 +72,7 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Fixed
 - Clipboard patch is always restored on failure.
 
+[2026.12.04.1]: https://github.com/tyhallcsu/claude-ai-chat-exporter/compare/v2026.09.30.1...v2026.12.04.1
 [2026.09.30.1]: https://github.com/tyhallcsu/claude-ai-chat-exporter/compare/v2026.09.29.3...v2026.09.30.1
 [2026.09.29.3]: https://github.com/tyhallcsu/claude-ai-chat-exporter/compare/v2026.09.29.2...v2026.09.29.3
 [2026.09.29.2]: https://github.com/tyhallcsu/claude-ai-chat-exporter/compare/v2026.09.29.1...v2026.09.29.2

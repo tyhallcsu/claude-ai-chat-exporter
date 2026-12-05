@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude AI Chat Exporter
 // @namespace    https://github.com/tyhallcsu/claude-ai-chat-exporter
-// @version      2026.09.30.1
+// @version      2026.12.04.1
 // @description  Export Claude AI conversations to Markdown, JSON, or HTML. API-first with DOM fallback; supports thinking blocks, tool use, attachments, and branched threads.
 // @author       sharmanhall
 // @homepageURL  https://github.com/tyhallcsu/claude-ai-chat-exporter
@@ -21,7 +21,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2026.09.30.1';
+  const VERSION = '2026.12.04.1';
 
   const DEFAULTS = {
     format: 'markdown',      // 'markdown' | 'json' | 'html'
@@ -38,12 +38,18 @@
     copyButton: 'button[data-testid="action-bar-copy"]',
     conversationTitle:
       '[data-testid="chat-title-button"] .truncate, button[data-testid="chat-title-button"] div.truncate',
-    messageActionsGroup: '[role="group"][aria-label="Message actions"]',
+    // Tried in order; the first selector that matches anything wins. Each
+    // selector is a single query so user and assistant bars keep DOM order.
+    messageActionsGroups: [
+      '[data-testid="user-message-actions"], [data-testid="message-actions"]',
+      '[role="group"][aria-label="Message actions"]', // legacy markup
+    ],
     feedbackButton: 'button[aria-label="Give positive feedback"]',
     chatInput: '[data-testid="chat-input"]',
   };
 
-  const STATE = { isExporting: false };
+  // chatApiStatus: HTTP status of the last non-ok chat API response, or null.
+  const STATE = { isExporting: false, chatApiStatus: null };
 
   // Usage-limit cache: rows is null until a fetch succeeds (and after a failure).
   const USAGE = { rows: null, fetchedAt: 0, lastAttempt: 0, inflight: null };
@@ -163,7 +169,10 @@
 
     try {
       const res = await apiFetch(url);
-      if (!res.ok) return null;
+      if (!res.ok) {
+        STATE.chatApiStatus = res.status;
+        return null;
+      }
       return await res.json();
     } catch (e) {
       console.warn('[Claude Exporter] API fetch failed:', e);
@@ -561,19 +570,35 @@ ${rows}
 
   // ---------- DOM fallback (clipboard interception) ----------
 
-  function getDomMessageGroups() {
-    return Array.from(document.querySelectorAll(SELECTORS.messageActionsGroup))
-      .map((group, index) => {
-        const hasFeedback = !!group.querySelector(SELECTORS.feedbackButton);
-        const copyBtn = group.querySelector(SELECTORS.copyButton);
-        return { index, type: hasFeedback ? 'assistant' : 'human', copyBtn };
-      })
-      .filter((item) => item.copyBtn);
+  function groupRole(group) {
+    const testId = group.getAttribute?.('data-testid');
+    if (testId === 'user-message-actions') return 'human';
+    if (testId === 'message-actions') return 'assistant';
+    // Legacy markup: only assistant bars carry a feedback button.
+    return group.querySelector(SELECTORS.feedbackButton) ? 'assistant' : 'human';
   }
 
-  async function extractViaDomFallback(statusDiv) {
+  function getDomMessageGroups() {
+    for (const sel of SELECTORS.messageActionsGroups) {
+      const groups = Array.from(document.querySelectorAll(sel));
+      if (!groups.length) continue;
+      // Bars without a copy button (e.g. a still-streaming turn) are skipped.
+      return groups
+        .map((group, index) => ({ index, type: groupRole(group), copyBtn: group.querySelector(SELECTORS.copyButton) }))
+        .filter((item) => item.copyBtn);
+    }
+    return [];
+  }
+
+  function noCopyButtonsMessage(apiStatus) {
+    if (!apiStatus) return 'API unavailable and no copy buttons found on page.';
+    const hint = apiStatus === 404 ? ' (scheduled-task chats use a newer API)' : '';
+    return `API returned ${apiStatus} for this chat${hint} and no copy buttons were found.`;
+  }
+
+  async function extractViaDomFallback(statusDiv, apiStatus = null) {
     const items = getDomMessageGroups();
-    if (!items.length) throw new Error('API unavailable and no copy buttons found on page.');
+    if (!items.length) throw new Error(noCopyButtonsMessage(apiStatus));
 
     if (!navigator.clipboard?.writeText) {
       throw new Error('Clipboard API unavailable — cannot use DOM fallback.');
@@ -1121,6 +1146,7 @@ ${rows}
     try {
       if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
       statusDiv.textContent = 'Fetching conversation...';
+      STATE.chatApiStatus = null;
       const data = await fetchConversationData();
       let thread;
 
@@ -1130,7 +1156,7 @@ ${rows}
         thread = buildActiveThread(data);
       } else {
         statusDiv.textContent = 'API unavailable — using DOM fallback...';
-        thread = await extractViaDomFallback(statusDiv);
+        thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus);
       }
 
       if (!thread.length) throw new Error('No messages were captured.');
