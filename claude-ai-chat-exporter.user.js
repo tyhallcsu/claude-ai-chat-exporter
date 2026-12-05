@@ -52,7 +52,7 @@
   const STATE = { isExporting: false, chatApiStatus: null };
 
   // Usage-limit cache: rows is null until a fetch succeeds (and after a failure).
-  const USAGE = { rows: null, fetchedAt: 0, lastAttempt: 0, inflight: null };
+  const USAGE = { rows: null, groups: null, orgs: null, fetchedAt: 0, lastAttempt: 0, inflight: null };
   const USAGE_MIN_INTERVAL_MS = 60 * 1000;
   const USAGE_REFRESH_MS = 5 * 60 * 1000;
   const USAGE_TICK_MS = 60 * 1000;
@@ -251,12 +251,22 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
+  // percent is null when unknown (rendered as "—", never as 0).
   function usageRow(key, label, percent, resetsAt, severity) {
-    if (typeof percent !== 'number' || !Number.isFinite(percent)) return null;
     return {
-      key, label, percent: clampPercent(percent), resetsAt: parseResetDate(resetsAt),
+      key, label,
+      percent: typeof percent === 'number' && Number.isFinite(percent) ? clampPercent(percent) : null,
+      resetsAt: parseResetDate(resetsAt),
       severity: typeof severity === 'string' ? severity : 'normal',
     };
+  }
+
+  // `percent` is 0-100. `utilization` is 0-100 or, in some payloads, a 0-1
+  // fraction; it is read as a fraction only when every value in the payload is
+  // <= 1 and at least one is fractional (so a lone "1" stays 1%).
+  function utilizationIsFraction(values) {
+    const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+    return nums.length > 0 && nums.every((v) => v <= 1) && nums.some((v) => v > 0 && v < 1);
   }
 
   function limitLabel(kind, model) {
@@ -267,33 +277,52 @@
     return USAGE_KIND_LABELS[kind] ?? humanizeKey(kind);
   }
 
-  function limitToRow(limit) {
+  function limitToRow(limit, fraction) {
     if (!limit || typeof limit !== 'object') return null;
-    const kind = typeof limit.kind === 'string' && limit.kind ? limit.kind : 'limit';
+    if (typeof limit.kind !== 'string' || !limit.kind) return null;
+    const kind = limit.kind;
     const model = limit.scope?.model;
     const key = [kind, model?.id ?? model?.display_name].filter(Boolean).join(':');
-    return usageRow(key, limitLabel(kind, model), limit.percent, limit.resets_at, limit.severity);
+    const percent = typeof limit.percent === 'number' ? limit.percent
+      : typeof limit.utilization === 'number' ? limit.utilization * (fraction ? 100 : 1) : null;
+    return usageRow(key, limitLabel(kind, model), percent, limit.resets_at, limit.severity);
+  }
+
+  // Duplicate keys collapse to one row, preferring the one with a known percent.
+  function dedupeUsageRows(rows) {
+    const byKey = new Map();
+    for (const r of rows) {
+      const prev = byKey.get(r.key);
+      if (!prev || (prev.percent === null && r.percent !== null)) byKey.set(r.key, r);
+    }
+    return [...byKey.values()];
   }
 
   // Older response shape: five_hour / seven_day / seven_day_<model> buckets.
   function legacyUsageRows(raw) {
     if (!raw || typeof raw !== 'object') return [];
     const scoped = Object.keys(raw).filter((k) => /^seven_day_./.test(k));
-    return ['five_hour', 'seven_day', ...scoped].map((key) => {
+    const keys = ['five_hour', 'seven_day', ...scoped].filter((k) => raw[k] && typeof raw[k] === 'object' && !Array.isArray(raw[k])
+      && (raw[k].utilization == null || typeof raw[k].utilization === 'number'));
+    const fraction = utilizationIsFraction(keys.map((k) => raw[k].utilization));
+    return keys.map((key) => {
       const bucket = raw[key];
-      if (!bucket || typeof bucket !== 'object') return null;
       const label = key === 'five_hour' ? 'Session' : key === 'seven_day' ? 'Weekly'
         : `Weekly · ${humanizeKey(key.slice('seven_day_'.length))}`;
-      return usageRow(key, label, bucket.utilization, bucket.resets_at, 'normal');
+      const u = bucket.utilization;
+      return usageRow(key, label, typeof u === 'number' && fraction ? u * 100 : u, bucket.resets_at, 'normal');
     });
   }
 
-  // Maps a /usage response onto [{ key, label, percent, resetsAt, severity }].
-  // Never throws: anything unrecognised yields [].
+  // Maps a /usage response onto [{ key, label, percent|null, resetsAt, severity }].
+  // limits[] is read first, then the legacy buckets. Never throws: anything
+  // unrecognised yields [].
   function normalizeUsage(raw) {
     try {
-      const limits = Array.isArray(raw?.limits) ? raw.limits.map(limitToRow).filter(Boolean) : [];
-      return limits.length ? limits : legacyUsageRows(raw).filter(Boolean);
+      const list = Array.isArray(raw?.limits) ? raw.limits : [];
+      const fraction = utilizationIsFraction(list.map((l) => (typeof l?.percent === 'number' ? NaN : l?.utilization)));
+      const limits = dedupeUsageRows(list.map((l) => limitToRow(l, fraction)).filter(Boolean));
+      return limits.length ? limits : dedupeUsageRows(legacyUsageRows(raw));
     } catch {
       return [];
     }
@@ -333,11 +362,11 @@
     return !!(prefs.showUsageInline || prefs.showUsageInPanel);
   }
 
-  // Resolves to usage rows, or null on any failure. Never throws.
-  async function fetchUsage() {
+  const USAGE_MAX_ORGS = 6;
+
+  // Resolves to usage rows for one org, or null on any failure. Never throws.
+  async function fetchOrgUsage(orgId) {
     try {
-      const orgId = getOrgIdFromCookie();
-      if (!orgId) return null;
       const res = await apiFetch(`/api/organizations/${orgId}/usage`);
       if (!res.ok) {
         debug(`usage request failed (HTTP ${res.status})`);
@@ -351,6 +380,47 @@
     }
   }
 
+  // Resolves to usage rows for the active org, or null on any failure.
+  async function fetchUsage() {
+    const orgId = getOrgIdFromCookie();
+    return orgId ? fetchOrgUsage(orgId) : null;
+  }
+
+  // Organizations on the account, cached for the page session (a failed lookup
+  // is not cached). [{ id, name }]; read-only GET.
+  async function listOrganizations() {
+    if (USAGE.orgs) return USAGE.orgs;
+    try {
+      const res = await apiFetch('/api/organizations');
+      if (!res.ok) return null;
+      const data = await res.json();
+      const orgs = (Array.isArray(data) ? data : [])
+        .filter((o) => o && typeof o.uuid === 'string' && o.uuid)
+        .map((o) => ({ id: o.uuid, name: typeof o.name === 'string' ? o.name.trim() : '' }));
+      USAGE.orgs = orgs;
+      return orgs;
+    } catch (e) {
+      debug('organization list failed:', e?.message ?? e);
+      return null;
+    }
+  }
+
+  // [{ orgId, name, rows }], active org first, or null when nothing loaded.
+  // Orgs whose usage can't be read are skipped.
+  async function fetchAllUsage() {
+    const activeId = getOrgIdFromCookie();
+    if (!activeId) return null;
+    // The active org's usage starts right away; the org list loads alongside.
+    const activeP = fetchOrgUsage(activeId);
+    const orgs = (await listOrganizations()) ?? [];
+    const others = orgs.filter((o) => o.id !== activeId).slice(0, USAGE_MAX_ORGS - 1);
+    const results = await Promise.all([activeP, ...others.map((o) => fetchOrgUsage(o.id))]);
+    const heads = [{ id: activeId, name: orgs.find((o) => o.id === activeId)?.name ?? '' }, ...others];
+    const groups = heads.map((o, i) => (results[i] ? { orgId: o.id, name: o.name, rows: results[i] } : null))
+      .filter(Boolean);
+    return groups.length ? groups : null;
+  }
+
   // Automatic refreshes are rate-limited; pass force for a manual refresh.
   function refreshUsage(force = false) {
     if (!usageEnabled()) return Promise.resolve(null);
@@ -359,12 +429,13 @@
       return Promise.resolve(USAGE.rows);
     }
     USAGE.lastAttempt = Date.now();
-    USAGE.inflight = fetchUsage().then((rows) => {
+    USAGE.inflight = fetchAllUsage().then((groups) => {
       USAGE.inflight = null;
-      USAGE.rows = rows;
-      USAGE.fetchedAt = rows ? Date.now() : 0;
+      USAGE.groups = groups;
+      USAGE.rows = groups ? groups[0].rows : null;
+      USAGE.fetchedAt = groups ? Date.now() : 0;
       renderUsage();
-      return rows;
+      return USAGE.rows;
     });
     return USAGE.inflight;
   }
@@ -796,6 +867,9 @@ ${rows}
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) [data-level="warn"] .tce-u-pct { color: var(--tce-use-warn); }
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) [data-level="danger"] .tce-u-fill { background: var(--tce-use-danger); }
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) [data-level="danger"] .tce-u-pct { color: var(--tce-use-danger); }
+:is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) .tce-u-org {
+  font-weight: 600; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 :is(#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-panel) .tce-u-refresh {
   flex: none; padding: 0 4px; border: none; border-radius: 4px; background: transparent; color: inherit;
   font: inherit; line-height: 1; cursor: pointer;
@@ -1033,22 +1107,34 @@ ${rows}
 
   function buildUsageRow(row) {
     const reset = formatReset(row.resetsAt);
-    const title = `${row.label}: ${row.percent}% used${row.resetsAt ? ` · resets ${formatTimestamp(row.resetsAt)}` : ''}`;
+    const known = row.percent !== null;
+    const title = `${row.label}: ${known ? `${row.percent}% used` : 'usage unknown'}${row.resetsAt ? ` · resets ${formatTimestamp(row.resetsAt)}` : ''}`;
     const node = el('span', { className: 'tce-u-row', title },
-      { 'data-limit': row.key, 'data-level': usageLevel(row.percent, row.severity) });
+      { 'data-limit': row.key, 'data-level': known ? usageLevel(row.percent, row.severity) : 'normal' });
     const bar = el('span', { className: 'tce-u-bar' }, {
       role: 'progressbar', 'aria-label': `${row.label} usage`,
-      'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(row.percent),
+      'aria-valuemin': '0', 'aria-valuemax': '100',
+      ...(known ? { 'aria-valuenow': String(row.percent) } : {}),
     });
     const fill = el('span', { className: 'tce-u-fill' });
-    fill.style.width = `${row.percent}%`;
+    fill.style.width = `${known ? row.percent : 0}%`;
     bar.appendChild(fill);
     node.append(
       el('span', { className: 'tce-u-label', textContent: row.label }), bar,
-      el('span', { className: 'tce-u-pct', textContent: `${row.percent}%` }),
+      el('span', { className: 'tce-u-pct', textContent: known ? `${row.percent}%` : '—' }),
     );
     if (reset) node.appendChild(el('span', { className: 'tce-u-reset', textContent: reset }));
     return node;
+  }
+
+  // Rows for every org: with 2+ orgs each block gets a compact name header.
+  function buildUsageNodes() {
+    const groups = USAGE.groups ?? [];
+    if (groups.length < 2) return (USAGE.rows ?? []).map(buildUsageRow);
+    return groups.flatMap((g, i) => [
+      el('span', { className: 'tce-u-org', textContent: g.name || `Organization ${i + 1}`, title: g.name || g.orgId }),
+      ...g.rows.map(buildUsageRow),
+    ]);
   }
 
   // The strip goes right after the composer's fieldset.
@@ -1071,7 +1157,7 @@ ${rows}
     const strip = existing ?? el('div', { id: IDS.usage }, { role: 'group', 'aria-label': 'Claude usage limits' });
     if (refill || !existing) {
       strip.title = `Claude usage limits · updated ${formatAgo(Date.now() - USAGE.fetchedAt)}`;
-      strip.replaceChildren(...USAGE.rows.map(buildUsageRow), usageRefreshButton());
+      strip.replaceChildren(...buildUsageNodes(), usageRefreshButton());
     }
     if (anchor.nextElementSibling !== strip) anchor.after(strip);
     return strip;
@@ -1088,7 +1174,7 @@ ${rows}
       el('span', { textContent: `updated ${formatAgo(Date.now() - USAGE.fetchedAt)}` }),
       usageRefreshButton(),
     );
-    box.replaceChildren(...rows.map(buildUsageRow), meta);
+    box.replaceChildren(...buildUsageNodes(), meta);
   }
 
   // Usage UI is best-effort: a render failure must never reach the exporter.

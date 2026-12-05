@@ -16,7 +16,7 @@ const EXPORTS = [
   'extractViaDomFallback', 'copyToClipboard', 'startExport', 'prefs', 'savePref',
   'sanitizeFilename', 'resolveTitle',
   'createButton', 'togglePanel',
-  'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'refreshUsage', 'renderUsage', 'USAGE',
+  'normalizeUsage', 'usageLevel', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 
 // Virtual clock: setTimeout callbacks run in due order on the macrotask queue,

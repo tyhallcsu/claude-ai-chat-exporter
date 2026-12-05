@@ -317,6 +317,7 @@ const USAGE_FIXTURE = require('./fixtures/usage.json');
 const USAGE_ID = 'tyhallcsu-claude-exporter-usage';
 const usageFetch = async () => jsonRes(200, USAGE_FIXTURE.current);
 const usageCalls = (env) => env.fetchCalls.filter((u) => u.endsWith('/usage'));
+const eq = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
 const rowSummary = (rows) => [...rows].map((r) => [r.key, r.label, r.percent, r.resetsAt?.toISOString() ?? null]);
 
 // Env with a composer (form > fieldset > chat-input) under body.
@@ -364,9 +365,112 @@ test('#31 normalizeUsage returns [] for malformed input', () => {
   const { api } = load();
   const hostile = { get limits() { throw new Error('boom'); } };
   for (const bad of [null, undefined, 42, 'nope', [], {}, { limits: 'x' }, { limits: [null, 7, {}] },
-    { limits: [{ kind: 'session', percent: NaN }] }, { five_hour: 5, seven_day: [] }, hostile]) {
+    { five_hour: 5, seven_day: [] }, hostile]) {
     assert.equal(api.normalizeUsage(bad).length, 0);
   }
+});
+
+test('#91 unknown percent is a "—" row, never 0', () => {
+  const { api } = load();
+  const rows = api.normalizeUsage({ limits: [
+    { kind: 'session', percent: null, resets_at: '2030-01-08T18:00:00Z' },
+    { kind: 'weekly_all', percent: NaN },
+    { kind: 'weekly_scoped', scope: { model: { display_name: 'Fable' } } },
+  ] });
+  eq(rows.map((r) => [r.label, r.percent]), [
+    ['Session', null], ['Weekly', null], ['Weekly · Fable', null]]);
+  assert.equal(rows[0].resetsAt.toISOString(), '2030-01-08T18:00:00.000Z');
+  eq(rowSummary(api.normalizeUsage({ five_hour: { utilization: null, resets_at: null } })),
+    [['five_hour', 'Session', null, null]]);
+});
+
+test('#91 utilization 0-1 fractions vs 0-100, in limits[] and legacy', () => {
+  const { api } = load();
+  const pct = (raw) => api.normalizeUsage(raw).map((r) => r.percent);
+  eq(pct({ limits: [{ kind: 'session', utilization: 0.42 }, { kind: 'weekly_all', utilization: 0.5 }] }), [42, 50]);
+  eq(pct({ limits: [{ kind: 'session', utilization: 42 }, { kind: 'weekly_all', utilization: 0.5 }] }), [42, 1]);
+  eq(pct({ limits: [{ kind: 'session', percent: 42 }] }), [42]);
+  eq(pct({ five_hour: { utilization: 0.25 }, seven_day: { utilization: 0.5 } }), [25, 50]);
+  eq(pct({ five_hour: { utilization: 25 }, seven_day: { utilization: 1 } }), [25, 1]);
+  eq(pct({ five_hour: { utilization: 1 } }), [1]);
+});
+
+test('#91 limits[] wins over legacy; per-model weekly rows from both shapes', () => {
+  const { api } = load();
+  const both = { limits: [{ kind: 'weekly_scoped', percent: 7, scope: { model: { display_name: 'Fable' } } }],
+    five_hour: { utilization: 99 } };
+  eq(api.normalizeUsage(both).map((r) => [r.label, r.percent]), [['Weekly · Fable', 7]]);
+  const legacy = { five_hour: { utilization: 1.5 }, seven_day: { utilization: 2 }, seven_day_fable: { utilization: 3 } };
+  eq(api.normalizeUsage(legacy).map((r) => r.label), ['Session', 'Weekly', 'Weekly · Fable']);
+});
+
+test('#91 "—" renders in the panel with no progress value', async () => {
+  const env = load({ fetch: async () => jsonRes(200, { limits: [{ kind: 'session', percent: null }] }) });
+  await env.api.refreshUsage(true);
+  env.api.togglePanel();
+  const nodes = env.walk(env.ctx.document.getElementById(PANEL_ID));
+  const row = nodes.find((n) => n.className === 'tce-u-row');
+  eq(row.children.map((n) => n.textContent), ['Session', '', '—']);
+  const bar = nodes.find((n) => n.getAttribute?.('role') === 'progressbar');
+  assert.equal(bar.getAttribute('aria-valuenow'), null);
+  assert.equal(row.getAttribute('data-level'), 'normal');
+});
+
+// ---------- multi-org (#158) ----------
+
+const orgUsage = {
+  'org-1': { limits: [{ kind: 'session', percent: 10 }] },
+  'org-2': { limits: [{ kind: 'session', percent: 20 }, { kind: 'weekly_all', percent: 30 }] },
+  'org-3': null, // 403
+};
+const multiOrgFetch = (calls = []) => async (url) => {
+  calls.push(url);
+  if (url === '/api/organizations') {
+    return jsonRes(200, [{ uuid: 'org-3', name: 'Denied' }, { uuid: 'org-2', name: 'Second' }, { uuid: 'org-1', name: 'First' }]);
+  }
+  const id = url.split('/')[3];
+  return orgUsage[id] ? jsonRes(200, orgUsage[id]) : jsonRes(403, {});
+};
+
+test('#158 multi-org: active org first, other orgs follow, failing orgs skipped', async () => {
+  const calls = [];
+  const { api } = load({ cookie: 'lastActiveOrg=org-2', fetch: multiOrgFetch(calls) });
+  await api.refreshUsage(true);
+  eq(api.USAGE.groups.map((g) => [g.orgId, g.name, g.rows.length]), [['org-2', 'Second', 2], ['org-1', 'First', 1]]);
+  assert.equal(api.USAGE.rows.length, 2); // active org
+  assert.ok(calls.every((u) => !/\b(POST|PUT|DELETE)\b/.test(u)));
+});
+
+test('#158 org list is cached for the page session', async () => {
+  const calls = [];
+  const { api } = load({ fetch: multiOrgFetch(calls) });
+  await api.refreshUsage(true);
+  await api.refreshUsage(true);
+  assert.equal(calls.filter((u) => u === '/api/organizations').length, 1);
+  assert.equal(calls.filter((u) => u.endsWith('/usage')).length, 6); // org-1,2,3 per refresh x2
+});
+
+test('#158 org list failure falls back to the active org only', async () => {
+  const { api } = load({ fetch: async (url) => (url === '/api/organizations' ? jsonRes(500, {}) : jsonRes(200, orgUsage['org-2'])) });
+  await api.refreshUsage(true);
+  eq(api.USAGE.groups.map((g) => g.orgId), ['org-1']);
+  assert.equal(api.USAGE.orgs, null); // failure not cached
+});
+
+test('#158 multi-org panel shows a header per org; single org shows none', async () => {
+  const multi = load({ cookie: 'lastActiveOrg=org-2', fetch: multiOrgFetch() });
+  await multi.api.refreshUsage(true);
+  multi.api.togglePanel();
+  const box = multi.walk(multi.ctx.document.getElementById(PANEL_ID)).find((n) => n.className === 'tce-usage');
+  eq(box.children.filter((n) => n.className === 'tce-u-org').map((n) => n.textContent), ['Second', 'First']);
+  assert.equal(box.children.filter((n) => n.className === 'tce-u-row').length, 3);
+
+  const single = load({ fetch: async (url) => (url === '/api/organizations'
+    ? jsonRes(200, [{ uuid: 'org-1', name: 'Only' }]) : jsonRes(200, orgUsage['org-1'])) });
+  await single.api.refreshUsage(true);
+  single.api.togglePanel();
+  const sbox = single.walk(single.ctx.document.getElementById(PANEL_ID)).find((n) => n.className === 'tce-usage');
+  assert.equal(sbox.children.filter((n) => n.className === 'tce-u-org').length, 0);
 });
 
 test('#31 formatReset is relative under 24h, weekday + time beyond', () => {
