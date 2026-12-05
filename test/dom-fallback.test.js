@@ -74,5 +74,5 @@ test('scheduled-task chat: API 404 and only copy-less bars surfaces the HTTP sta
   env.ctx.document.querySelectorAll = (sel) => root.querySelectorAll(sel);
   await env.api.startExport('markdown');
   assert.equal(statusText(env),
-    'Export failed: API returned 404 for this chat (scheduled-task chats use a newer API) and no copy buttons were found.');
+    'Export failed: API returned 404 for this chat, the RPC route failed (GetConversationTree 404, GetConversation 404) and no copy buttons were found.');
 });
