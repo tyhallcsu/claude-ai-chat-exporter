@@ -1,0 +1,41 @@
+{
+  "conversation": {
+    "uuid": "00000000-0000-4000-8000-0000000000aa",
+    "name": "⚡ Synthetic scheduled task",
+    "model": "example-model",
+    "currentLeafMessageUuid": "r4",
+    "chatMessages": [
+      {
+        "uuid": "r1", "parentMessageUuid": "00000000-0000-4000-8000-000000000000",
+        "sender": "SENDER_HUMAN", "index": 0, "createdAt": "2030-01-01T09:00:00Z",
+        "content": [{ "text": { "text": "Run the synthetic report" } }],
+        "attachments": [{ "fileName": "notes.txt", "extractedContent": "alpha beta" }]
+      },
+      {
+        "uuid": "r2", "parentMessageUuid": "r1",
+        "sender": "SENDER_ASSISTANT", "index": 1, "createdAt": { "seconds": "1893488460", "nanos": 0 },
+        "content": [
+          { "thinking": { "thinking": "Plan the report." } },
+          { "toolUse": { "id": "tu1", "name": "web_search", "inputJson": "{\"query\":\"synthetic\"}" } },
+          { "toolResult": { "toolUseId": "tu1", "isError": false, "content": [{ "text": { "text": "result line" } }] } },
+          { "type": "CONTENT_TYPE_TEXT", "text": "Here is the synthetic report." }
+        ]
+      },
+      {
+        "uuid": "r3-old", "parentMessageUuid": "r2",
+        "sender": "SENDER_HUMAN", "index": 2, "createdAt": "2030-01-01T09:02:00Z",
+        "content": [{ "type": "text", "text": "Abandoned branch" }]
+      },
+      {
+        "uuid": "r3", "parentMessageUuid": "r2",
+        "sender": "SENDER_HUMAN", "index": 2, "createdAt": "2030-01-01T09:03:00Z",
+        "content": [{ "type": "text", "text": "Add totals" }]
+      },
+      {
+        "uuid": "r4", "parentMessageUuid": "r3",
+        "sender": "SENDER_ASSISTANT", "index": 3, "createdAt": "2030-01-01T09:04:00Z",
+        "content": [{ "type": "text", "text": "Totals added." }]
+      }
+    ]
+  }
+}
