@@ -31,6 +31,7 @@ Everything runs in your browser. The script only calls claude.ai's own API with 
 
 Full history: [CHANGELOG.md](https://github.com/tyhallcsu/claude-ai-chat-exporter/blob/main/CHANGELOG.md) · [Releases](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases)
 
+- **2026.12.04.1**: the copy-button fallback works with claude.ai's current page layout, so scheduled-task chats export again; clearer error when it can't.
 - **2026.09.30.1**: usage tracker (session and weekly limits) under the composer and in the options panel.
 - **2026.09.29.3**: refreshed options panel with author credit and links.
 - **2026.09.29.2**: safer HTML export, plus fixes for code blocks, clipboard reporting, the DOM fallback, attachment names and non-chat pages.

@@ -1,6 +1,6 @@
 {
   "project": "claude-ai-chat-exporter",
-  "updated_at": "2026-09-30T15:34:38Z",
+  "updated_at": "2026-12-05T01:05:53Z",
   "version": "2026.09.30.1",
   "shared_chat_fix": {
     "issue": 2,
@@ -35,7 +35,7 @@
   },
   "tests": {
     "command": "npm test",
-    "result": "38/38 passed"
+    "result": "75 tests: 74 passed, 1 todo"
   },
   "releases": {
     "issue": 17,
@@ -90,6 +90,13 @@
     "version": "2026.09.30.1",
     "live_validation": "passed_in_page"
   },
+  "dom_fallback_testids": {
+    "branch": "fix/dom-fallback-testids",
+    "version": "2026.12.04.1",
+    "status": "pr_open",
+    "tests": "test/dom-fallback.test.js (testid + legacy fixtures)",
+    "follow_up": "scheduled-task chats: ConversationService Connect-RPC route (method unknown, see handoff.md)"
+  },
   "screenshots": {
     "pull_request": 33,
     "privacy_checked": true
@@ -108,6 +115,8 @@
   "pending": [
     "#6 GitHub Support purge (maintainer)",
     "#22-#26 proposals",
+    "Review/merge fix/dom-fallback-testids (2026.12.04.1), then tag + release",
+    "Scheduled-task chats via ConversationService RPC (method unknown)",
     "Tampermonkey-installed E2E (optional)"
   ],
   "resume_point": {

@@ -1,4 +1,4 @@
-# Handoff — claude-ai-chat-exporter (updated 2026-09-30)
+# Handoff — claude-ai-chat-exporter (updated 2026-12-04)
 
 Machine-readable state: [`progress.json`](progress.json). History: [`CHANGELOG.md`](CHANGELOG.md), [Releases](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases).
 Worker findings, the Node harness and its fixture: [`docs/notes/`](docs/notes/).
@@ -27,7 +27,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 | Docs/roadmap README (parallel Codex session) | #18–#21 closed as duplicates | #27 | — |
 
 ## Tests and reviews
-- `npm test`: 38/38 pass (node:test, no dependencies).
+- `npm test`: 75 tests, 74 pass, 1 todo (known writeText-restore bug) (node:test, no dependencies).
 - `node docs/notes/node-harness.js`, run from the repo root: shared export (5 msgs), 403 error, and the `/chat` route all pass.
 - Live in-page run on claude.ai, v2026.09.29.3, loaded with a GM API shim:
   - **Shared chat:** Markdown, HTML and JSON all have 5 messages in order; the HTML has no `<script>`.
@@ -43,12 +43,19 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
   - Legacy fallback: `five_hour` / `seven_day` / `seven_day_*` = `{utilization 0-100, resets_at}`.
 - Reviews: W2 (PR #3) and W3 (all of `main`); findings in `docs/notes/review-findings.md`. Every W3 finding was fixed in #28.
 
+## In review: DOM fallback for current markup (v2026.12.04.1)
+- Branch `fix/dom-fallback-testids`, PR open, not merged. Scheduled-task chats (`/chat/<uuid>`, title starts with a lightning bolt) failed with "API unavailable and no copy buttons found on page."
+- The DOM fallback now matches `[data-testid="user-message-actions"]` / `[data-testid="message-actions"]` (role from the testid), falling back to the legacy `[role="group"][aria-label="Message actions"]` + feedback-button heuristic. A non-ok chat API status is surfaced in the final error.
+- Offline coverage: `test/dom-fallback.test.js` with `test/fixtures/dom-testids.html` and `dom-legacy.html`, parsed by `test/helpers/mini-dom.js`.
+- Not yet verified live on claude.ai after the change; the release/tag is created after merge.
+
 ## Partially completed / pending
 - **#6: GitHub Support purge.** The old commits from PR #3 (`d4968aa`, `fe9b201`, `67f8265`, `dfdc73a`) and the pre-rewrite squash `5472c17` still return HTTP 200. The request draft is private, in the maintainer's local gitignored `.opx/github-support-request.md`; nothing sensitive is in the repo.
 - **Tampermonkey-installed end-to-end test:** not run, because the Chrome extension wasn't connected. The in-page run above covers the same code.
 - **The live no-access error on a share link:** covered by unit tests only.
 
 ## To do
+- **TODO: scheduled-task chats via ConversationService RPC.** On 2026-12-04 the REST call `GET /api/organizations/{org}/chat_conversations/{id}?tree=true&rendering_mode=messages&render_all_tools=true` returned 404 for a scheduled-task chat (another org gave 403). claude.ai's own page also gets that 404 and loads the chat through Connect-RPC at `claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/<Method>`. Which method fetches the transcript, and its request/response shape, is unknown; capture it from a live session (method name, request body, response JSON) before adding an API path. Until then these chats export only through the copy-button fallback, without thinking/tool/attachment detail.
 - #22–#26: feature proposals (the roadmap in the README). #26 is partly covered by `npm test`.
 
 ## Conventions (public repo)
