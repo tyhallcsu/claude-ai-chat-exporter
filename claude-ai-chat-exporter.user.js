@@ -1476,7 +1476,11 @@ ${rows}
       type: 'password', className: 'tce-token', value: prefs.trackerToken || '',
       placeholder: 'Tracker token (from its Settings)', autocomplete: 'off',
     }, { 'aria-label': 'Tracker token' });
-    tokenInput.addEventListener('change', (e) => { savePref('trackerToken', String(e.target.value ?? '').trim()); onUsagePrefChange(); });
+    // Save on every 'input': closing the panel (Escape / outside click) removes
+    // the focused input before 'change' can fire, which would drop a paste.
+    const saveToken = () => savePref('trackerToken', String(tokenInput.value ?? '').trim());
+    tokenInput.addEventListener('input', saveToken);
+    tokenInput.addEventListener('change', () => { saveToken(); onUsagePrefChange(); });
     bridgeOpts.append(tokenInput);
 
     // Footer links.
