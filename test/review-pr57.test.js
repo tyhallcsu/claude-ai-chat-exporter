@@ -47,3 +47,20 @@ test('PR57 D3: a number followed by ". 2026" (or ") 2026") is still redacted', (
     assert.doesNotMatch(out, /7946|900123/, `${input} -> ${out}`);
   }
 });
+
+// R57-D4 (round 4): the body allows at most 5 digit groups after the country
+// code. The common "(0)" trunk-prefix notation adds a group, so a French or
+// German number written "+33 (0)1 23 45 67 89" has 6 groups: the match
+// backtracks to 5 groups, ends at a space, and the last group ("89") stays in
+// the export next to "[redacted]".
+test('PR57 D4: a "(0)" trunk prefix with five more groups redacts the whole number', () => {
+  const { api } = load();
+  const rules = api.redactionRules({ redactEmails: false, redactPhones: true, redactUrls: false, redactCustom: '' });
+  for (const [input, want] of [
+    ['+33 (0)1 23 45 67 89', '[redacted]'],
+    ['Tel: +33 (0)6 12 34 56 78.', 'Tel: [redacted].'],
+    ['+49 (0)30 12 34 56 78', '[redacted]'],
+  ]) {
+    assert.equal(api.redactText(input, rules), want, input);
+  }
+});
