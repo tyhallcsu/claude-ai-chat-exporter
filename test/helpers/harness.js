@@ -18,6 +18,7 @@ const EXPORTS = [
   'createButton', 'togglePanel',
   'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
+  'getProjectIdFromUrl', 'projectChatEntries', 'listProjectChats', 'fetchProjectChat', 'runBatch', 'startProjectExport',
   'normalizeUsage', 'usageLevel', 'buildBridgePayload', 'bridgeThrottleOk', 'hashOrgId', 'sendUsageToTracker', 'BRIDGE', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 

@@ -559,6 +559,116 @@
     };
   }
 
+  // ---------- project chats (#39) ----------
+
+  // Returns the project uuid on /project/<uuid> (or /projects/<uuid>), else null.
+  function getProjectIdFromUrl() {
+    const parts = window.location.pathname.split('/').filter(Boolean);
+    const i = parts.findIndex((p) => p === 'project' || p === 'projects');
+    return i >= 0 && parts[i + 1] ? parts[i + 1] : null;
+  }
+
+  const PROJECT_PAGE_SIZE = 50;
+  const PROJECT_MAX_PAGES = 40;
+
+  function projectChatEntries(json) {
+    const list = [json, json?.data, json?.conversations, json?.chat_conversations, json?.items]
+      .find(Array.isArray) ?? [];
+    return list
+      .map((c) => ({ id: c?.uuid ?? c?.id, name: typeof c?.name === 'string' ? c.name.trim() : '' }))
+      .filter((c) => typeof c.id === 'string' && c.id);
+  }
+
+  // Lists a project's chats with GETs only. The endpoint isn't documented:
+  // projects/<id>/conversations (a plain array) is tried first, then the
+  // paginated conversations_v2 (limit/offset). Both responses are read
+  // tolerantly. Duplicate ids are dropped, order is kept.
+  async function listProjectChats(orgId, projectId) {
+    const base = `/api/organizations/${orgId}/projects/${projectId}`;
+    const failures = [];
+    const seen = new Set();
+    const keep = (entries) => entries.filter((c) => !seen.has(c.id) && seen.add(c.id));
+    const get = async (url, label) => {
+      let res;
+      try { res = await apiFetch(url); } catch { failures.push(`${label} network error`); return null; }
+      if ([401, 403].includes(res.status)) {
+        throw new Error(`No access to this project's chats (HTTP ${res.status}). Reload claude.ai while signed in.`);
+      }
+      if (!res.ok) { failures.push(`${label} ${res.status}`); return null; }
+      try { return await res.json(); } catch { failures.push(`${label} non-JSON`); return null; }
+    };
+
+    const plain = await get(`${base}/conversations`, 'conversations');
+    if (plain) return keep(projectChatEntries(plain));
+
+    const out = [];
+    for (let page = 0; page < PROJECT_MAX_PAGES; page++) {
+      const json = await get(`${base}/conversations_v2?limit=${PROJECT_PAGE_SIZE}&offset=${page * PROJECT_PAGE_SIZE}`,
+        'conversations_v2');
+      if (!json) {
+        if (page === 0) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
+        break;
+      }
+      const entries = projectChatEntries(json);
+      out.push(...keep(entries));
+      if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) break;
+    }
+    return out;
+  }
+
+  // Fetches one chat for a batch export. Throws (with .status) when neither
+  // the REST nor the RPC route gives messages; the batch runner records it.
+  async function fetchProjectChat(conversationId) {
+    STATE.chatApiStatus = null;
+    STATE.rpcFailures = [];
+    const data = await fetchChatData(conversationId);
+    if (data?.chat_messages?.length) return data;
+    const status = STATE.chatApiStatus;
+    const rpc = STATE.rpcFailures.length ? `; RPC: ${STATE.rpcFailures.join(', ')}` : '';
+    const err = new Error(status ? `API returned ${status}${rpc}` : `No messages returned${rpc}`);
+    err.status = status;
+    throw err;
+  }
+
+  // ---------- batch runner (#25) ----------
+
+  const BATCH_DELAY_MS = 1200;   // pause between chats
+  const BATCH_RETRIES = 3;       // retries per item after HTTP 429
+  const BATCH_BACKOFF_MS = 5000; // first 429 backoff; doubles each retry
+
+  // Runs worker(item, i) on each item, one at a time, pausing delayMs between
+  // items. A thrown error marks that item failed and the batch continues; an
+  // error with status 429 is retried with exponential backoff. Setting
+  // ctl.cancelled stops the batch before the next item starts.
+  // onProgress(results, total) runs after each item.
+  async function runBatch(items, worker, opts = {}) {
+    const {
+      delayMs = BATCH_DELAY_MS, retries = BATCH_RETRIES, backoffMs = BATCH_BACKOFF_MS,
+      ctl = {}, onProgress,
+    } = opts;
+    const results = [];
+    for (let i = 0; i < items.length && !ctl.cancelled; i++) {
+      if (i > 0) await delay(delayMs);
+      if (ctl.cancelled) break;
+      let result;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = { item: items[i], ok: true, value: await worker(items[i], i) };
+        } catch (e) {
+          if (e?.status === 429 && attempt < retries && !ctl.cancelled) {
+            await delay(backoffMs * 2 ** attempt);
+            continue;
+          }
+          result = { item: items[i], ok: false, error: e?.message ?? String(e) };
+        }
+        break;
+      }
+      results.push(result);
+      try { onProgress?.(results, items.length); } catch {}
+    }
+    return { results, cancelled: results.length < items.length };
+  }
+
   // ---------- usage limits ----------
 
   const USAGE_KIND_LABELS = { session: 'Session', weekly_all: 'Weekly' };
@@ -1306,6 +1416,8 @@ ${rows}
 }
 #tyhallcsu-claude-exporter-status[data-state="success"] { background: var(--tce-ok); }
 #tyhallcsu-claude-exporter-status[data-state="error"] { background: var(--tce-err); }
+#tyhallcsu-claude-exporter-status .tce-cancel { margin-left: 10px; padding: 2px 8px; font: inherit; color: inherit; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.6); border-radius: 6px; cursor: pointer; }
+#tyhallcsu-claude-exporter-panel .tce-project { width: 100%; margin: 2px 0 6px; padding: 6px 8px; font: inherit; font-size: 12px; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 6px; cursor: pointer; }
 @keyframes tce-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-color-scheme: light) {
   #tyhallcsu-claude-exporter-button, #tyhallcsu-claude-exporter-panel {
@@ -1492,7 +1604,15 @@ ${rows}
       el('span', { className: 'tce-hint', textContent: 'Alt+Shift+E' }),
     );
 
-    panel.append(head, fmtLabel, seg, optLabel, opts, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
+    // Project pages: bulk export every chat in the project (#39).
+    const projectBox = el('div');
+    if (getProjectIdFromUrl()) {
+      const projectBtn = el('button', { type: 'button', className: 'tce-project', textContent: 'Export all chats in this project' });
+      projectBtn.addEventListener('click', () => { close(false); void startProjectExport(); });
+      projectBox.append(el('div', { className: 'tce-label', textContent: 'Project' }), projectBtn);
+    }
+
+    panel.append(head, fmtLabel, seg, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
 
     const onKey = (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
@@ -1648,6 +1768,113 @@ ${rows}
 
   // ---------- main ----------
 
+  function renderExport(thread, meta, data, format) {
+    if (format === 'json') return { content: buildJson(thread, meta, data), ext: 'json', mime: 'application/json' };
+    if (format === 'html') return { content: buildHtml(thread, meta), ext: 'html', mime: 'text/html' };
+    return { content: buildMarkdown(thread, meta), ext: 'md', mime: 'text/markdown' };
+  }
+
+  function projectLabel(projectId) {
+    const docTitle = String(document.title ?? '').replace(/\s*[-|]\s*Claude\s*$/i, '').trim();
+    return docTitle && docTitle !== 'Claude' ? docTitle : `claude_project_${projectId.slice(0, 8)}`;
+  }
+
+  // Bulk export of every chat in the open project (#39), on the batch runner
+  // (#25): sequential, rate-limited GETs, one file per chat plus a JSON
+  // manifest, a Cancel button, and per-chat errors that don't stop the batch.
+  // Always downloads; the clipboard option doesn't apply to many files.
+  async function startProjectExport(formatOverride) {
+    if (STATE.isExporting) { notify('An export is already running.'); return null; }
+    STATE.isExporting = true;
+    const statusDiv = createStatus();
+    const text = el('span', { textContent: 'Listing project chats...' });
+    const ctl = { cancelled: false };
+    const cancelBtn = el('button', { type: 'button', className: 'tce-cancel', textContent: 'Cancel' },
+      { 'aria-label': 'Cancel project export' });
+    cancelBtn.addEventListener('click', () => {
+      ctl.cancelled = true;
+      cancelBtn.disabled = true;
+      text.textContent = 'Cancelling after the current chat...';
+    });
+    statusDiv.append(text, cancelBtn);
+    setExportingUI(true);
+    const format = formatOverride ?? prefs.format;
+    let manifest = null;
+
+    try {
+      const projectId = getProjectIdFromUrl();
+      if (!projectId) throw new Error('Open a project to export its chats.');
+      const orgId = getOrgIdFromCookie();
+      if (!orgId) throw new Error('No Claude organization found (lastActiveOrg cookie missing). Sign in to claude.ai and reload.');
+
+      const chats = await listProjectChats(orgId, projectId);
+      if (!chats.length) throw new Error('This project has no chats to export.');
+      const stamp = datestamp();
+      const total = chats.length;
+      let failed = 0;
+
+      const { results, cancelled } = await runBatch(chats, async (chat, i) => {
+        if (!ctl.cancelled) {
+          text.textContent = `Exporting chat ${i + 1} of ${total}${failed ? ` (${failed} failed)` : ''}...`;
+        }
+        const data = await fetchProjectChat(chat.id);
+        const thread = buildActiveThread(data);
+        if (!thread.length) throw new Error('No messages were captured.');
+        const title = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
+          ? data.name.trim() : (chat.name || 'Claude conversation');
+        const meta = { title, url: `https://claude.ai/chat/${chat.id}` };
+        const { content, ext, mime } = renderExport(thread, meta, data, format);
+        // The id prefix keeps same-title chats from overwriting each other.
+        const filename = `${sanitizeFilename(title)}_${chat.id.slice(0, 8)}_${stamp}.${ext}`;
+        downloadFile(content, filename, mime);
+        return { filename, messages: thread.length };
+      }, {
+        ctl,
+        onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
+      });
+
+      const exported = results.filter((r) => r.ok).length;
+      manifest = {
+        exporter: 'claude-ai-chat-exporter',
+        version: VERSION,
+        project_uuid: projectId,
+        exported_at: new Date().toISOString(),
+        format,
+        total,
+        exported,
+        failed,
+        cancelled,
+        chats: chats.map((chat, i) => {
+          const r = results[i];
+          if (!r) return { uuid: chat.id, name: chat.name, status: 'skipped' };
+          return r.ok
+            ? { uuid: chat.id, name: chat.name, status: 'ok', filename: r.value.filename, messages: r.value.messages }
+            : { uuid: chat.id, name: chat.name, status: 'failed', error: r.error };
+        }),
+      };
+      const label = sanitizeFilename(projectLabel(projectId));
+      downloadFile(JSON.stringify(manifest, null, 2), `${label}_manifest_${stamp}.json`, 'application/json');
+
+      const summary = `Exported ${exported} of ${total} chats` +
+        (failed ? `, ${failed} failed` : '') + (cancelled ? ', cancelled' : '') + '. See the manifest file.';
+      setStatusState(statusDiv, failed || cancelled ? 'error' : 'success');
+      text.textContent = summary;
+      notify(summary);
+      void refreshUsage();
+    } catch (error) {
+      setStatusState(statusDiv, 'error');
+      text.textContent = `Project export failed: ${error.message}`;
+      console.error('[Claude Exporter]', error);
+      notify(`Project export failed: ${error.message}`);
+    } finally {
+      cancelBtn.remove();
+      STATE.isExporting = false;
+      setExportingUI(false);
+      setTimeout(() => statusDiv.remove(), 8000);
+    }
+    return manifest;
+  }
+
   async function startExport(formatOverride) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
     STATE.isExporting = true;
@@ -1678,23 +1905,8 @@ ${rows}
         title: resolveTitle(data),
         url: window.location.href,
       };
-      const base = sanitizeFilename(meta.title);
-      const stamp = datestamp();
-
-      let content, filename, mime;
-      if (format === 'json') {
-        content = buildJson(thread, meta, data);
-        filename = `${base}_${stamp}.json`;
-        mime = 'application/json';
-      } else if (format === 'html') {
-        content = buildHtml(thread, meta);
-        filename = `${base}_${stamp}.html`;
-        mime = 'text/html';
-      } else {
-        content = buildMarkdown(thread, meta);
-        filename = `${base}_${stamp}.md`;
-        mime = 'text/markdown';
-      }
+      const { content, ext, mime } = renderExport(thread, meta, data, format);
+      const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
 
       if (prefs.copyInsteadOfDownload) {
         const copied = await Promise.resolve(copyToClipboard(content));
@@ -1732,6 +1944,7 @@ ${rows}
       GM_registerMenuCommand('Export chat as Markdown', () => void startExport('markdown'));
       GM_registerMenuCommand('Export chat as JSON', () => void startExport('json'));
       GM_registerMenuCommand('Export chat as HTML', () => void startExport('html'));
+      GM_registerMenuCommand('Export all chats in this project', () => void startProjectExport());
       GM_registerMenuCommand('Toggle options panel', () => togglePanel());
     }
 
