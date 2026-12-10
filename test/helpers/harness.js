@@ -16,6 +16,7 @@ const EXPORTS = [
   'extractViaDomFallback', 'copyToClipboard', 'startExport', 'prefs', 'savePref',
   'sanitizeFilename', 'resolveTitle',
   'createButton', 'togglePanel',
+  'parseRange', 'applySelection', 'openSelectDialog', 'buildSelectDialog', 'loadThread',
   'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
   'normalizeUsage', 'usageLevel', 'buildBridgePayload', 'bridgeThrottleOk', 'hashOrgId', 'sendUsageToTracker', 'BRIDGE', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
