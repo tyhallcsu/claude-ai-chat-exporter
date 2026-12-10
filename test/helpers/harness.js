@@ -21,6 +21,7 @@ const EXPORTS = [
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
   'getProjectIdFromUrl', 'projectChatEntries', 'listProjectChats', 'fetchProjectChat', 'runBatch', 'startProjectExport',
   'crc32', 'buildZip', 'zipEntryName', 'uniqueNamer', 'collectAttachments', 'buildChatZip', 'ZIP_MAX_BYTES',
+  'listRecentChats', 'listBatchChats', 'filterChats', 'openBatchDialog', 'buildBatchDialog',
   'normalizeUsage', 'usageLevel', 'buildBridgePayload', 'bridgeThrottleOk', 'hashOrgId', 'sendUsageToTracker', 'BRIDGE', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 

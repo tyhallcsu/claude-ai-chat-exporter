@@ -577,16 +577,19 @@
     const list = [json, json?.data, json?.conversations, json?.chat_conversations, json?.items]
       .find(Array.isArray) ?? [];
     return list
-      .map((c) => ({ id: c?.uuid ?? c?.id, name: typeof c?.name === 'string' ? c.name.trim() : '' }))
+      .map((c) => {
+        const entry = { id: c?.uuid ?? c?.id, name: typeof c?.name === 'string' ? c.name.trim() : '' };
+        const updated = c?.updated_at ?? c?.created_at;
+        if (typeof updated === 'string' && updated) entry.updated = updated;
+        return entry;
+      })
       .filter((c) => typeof c.id === 'string' && c.id);
   }
 
-  // Lists a project's chats with GETs only. The endpoint isn't documented:
-  // projects/<id>/conversations (a plain array) is tried first, then the
-  // paginated conversations_v2 (limit/offset). Both responses are read
-  // tolerantly. Duplicate ids are dropped, order is kept.
-  async function listProjectChats(orgId, projectId) {
-    const base = `/api/organizations/${orgId}/projects/${projectId}`;
+  // Shared by the project and recent-chat lists (#39, #25). get(url, label)
+  // returns parsed JSON or null, recording the failure; 401/403 throws, since
+  // no other route will do better. Duplicate ids are dropped, order is kept.
+  function chatListReader(what) {
     const failures = [];
     const seen = new Set();
     const keep = (entries) => entries.filter((c) => !seen.has(c.id) && seen.add(c.id));
@@ -594,28 +597,54 @@
       let res;
       try { res = await apiFetch(url); } catch { failures.push(`${label} network error`); return null; }
       if ([401, 403].includes(res.status)) {
-        throw new Error(`No access to this project's chats (HTTP ${res.status}). Reload claude.ai while signed in.`);
+        throw new Error(`No access to ${what} (HTTP ${res.status}). Reload claude.ai while signed in.`);
       }
       if (!res.ok) { failures.push(`${label} ${res.status}`); return null; }
       try { return await res.json(); } catch { failures.push(`${label} non-JSON`); return null; }
     };
+    // Reads limit/offset pages until a short page or has_more: false. Null
+    // when the first page fails; a later failure keeps what was read.
+    const paged = async (url, label) => {
+      const out = [];
+      for (let page = 0; page < PROJECT_MAX_PAGES; page++) {
+        const json = await get(`${url}?limit=${PROJECT_PAGE_SIZE}&offset=${page * PROJECT_PAGE_SIZE}`, label);
+        if (!json) return page === 0 ? null : out;
+        const entries = projectChatEntries(json);
+        out.push(...keep(entries));
+        if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) break;
+      }
+      return out;
+    };
+    return { failures, keep, get, paged };
+  }
+
+  // Lists a project's chats with GETs only. The endpoint isn't documented:
+  // projects/<id>/conversations (a plain array) is tried first, then the
+  // paginated conversations_v2 (limit/offset). Both responses are read
+  // tolerantly.
+  async function listProjectChats(orgId, projectId) {
+    const base = `/api/organizations/${orgId}/projects/${projectId}`;
+    const { failures, keep, get, paged } = chatListReader("this project's chats");
 
     const plain = await get(`${base}/conversations`, 'conversations');
     if (plain) return keep(projectChatEntries(plain));
 
-    const out = [];
-    for (let page = 0; page < PROJECT_MAX_PAGES; page++) {
-      const json = await get(`${base}/conversations_v2?limit=${PROJECT_PAGE_SIZE}&offset=${page * PROJECT_PAGE_SIZE}`,
-        'conversations_v2');
-      if (!json) {
-        if (page === 0) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
-        break;
-      }
-      const entries = projectChatEntries(json);
-      out.push(...keep(entries));
-      if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) break;
-    }
+    const out = await paged(`${base}/conversations_v2`, 'conversations_v2');
+    if (!out) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
     return out;
+  }
+
+  // Lists the account's recent chats (#25) with GETs only, through the same
+  // reader and limit/offset pagination as the project list: the paginated
+  // chat_conversations_v2 first, then chat_conversations. Shapes unconfirmed.
+  async function listRecentChats(orgId) {
+    const base = `/api/organizations/${orgId}`;
+    const { failures, paged } = chatListReader('your chats');
+    for (const name of ['chat_conversations_v2', 'chat_conversations']) {
+      const out = await paged(`${base}/${name}`, name);
+      if (out) return out;
+    }
+    throw new Error(`Could not list your chats (${failures.join(', ')}).`);
   }
 
   // Fetches one chat for a batch export. Throws (with .status) when neither
@@ -1892,6 +1921,9 @@ ${rows}
     const selectBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Select messages to export…' },
       { 'aria-haspopup': 'dialog', 'aria-controls': IDS.select });
     selectBtn.addEventListener('click', () => { close(false); void openSelectDialog(); });
+    const batchBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Batch export…' },
+      { 'aria-haspopup': 'dialog', 'aria-controls': BATCH_ID });
+    batchBtn.addEventListener('click', () => { close(false); void openBatchDialog(); });
 
     // Project pages: bulk export every chat in the project (#39).
     const projectBox = el('div');
@@ -1902,7 +1934,7 @@ ${rows}
         toggleRow(['projectZip', 'Download as one ZIP']));
     }
 
-    panel.append(head, fmtLabel, seg, selectBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
+    panel.append(head, fmtLabel, seg, selectBtn, batchBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
 
     const onKey = (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
@@ -2051,6 +2083,189 @@ ${rows}
     return dlg;
   }
 
+  // ---------- batch export dialog (#25) ----------
+
+  const BATCH_ID = 'tyhallcsu-claude-exporter-batch';
+  const BATCH_STYLE_ID = 'tyhallcsu-claude-exporter-batch-style';
+  const B = `#${BATCH_ID}`;
+  const BATCH_CSS = `
+${B} {
+  --tce-bg: #0f172a; --tce-fg: #e2e8f0; --tce-muted: #94a3b8; --tce-border: rgba(148,163,184,.22);
+  --tce-surface: #1e293b; --tce-accent: #d97757; --tce-accent-fg: #fff; --tce-focus: #60a5fa;
+  position: fixed; bottom: 70px; right: 18px; z-index: 2147483647; width: 440px; max-width: calc(100vw - 36px);
+  max-height: calc(100vh - 100px); display: flex; flex-direction: column; gap: 8px; box-sizing: border-box;
+  background: var(--tce-bg); color: var(--tce-fg); border: 1px solid var(--tce-border); border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0,0,0,.4); padding: 14px 16px 12px;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+${B} * { box-sizing: border-box; }
+${B} .tce-title { margin: 0; font-size: 14px; font-weight: 700; }
+${B} .tce-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+${B} .tce-btn { padding: 6px 10px; border: 1px solid var(--tce-border); border-radius: 8px; background: var(--tce-surface); color: var(--tce-fg); font: 600 12px system-ui, sans-serif; cursor: pointer; }
+${B} .tce-btn:disabled { opacity: .5; cursor: not-allowed; }
+${B} .tce-btn.tce-primary { background: var(--tce-accent); color: var(--tce-accent-fg); border-color: transparent; }
+${B} .tce-filter { flex: 1; min-width: 0; padding: 5px 8px; font: inherit; font-size: 12px; color: inherit; background: transparent; border: 1px solid var(--tce-border); border-radius: 6px; }
+${B} .tce-list { overflow-y: auto; min-height: 60px; border: 1px solid var(--tce-border); border-radius: 8px; }
+${B} .tce-msg { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; cursor: pointer; border-bottom: 1px solid var(--tce-border); }
+${B} .tce-msg[hidden] { display: none; }
+${B} .tce-msg input { margin-top: 2px; flex: none; }
+${B} .tce-who { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+${B} .tce-snip { flex: none; color: var(--tce-muted); font-size: 11px; }
+${B} .tce-count { color: var(--tce-muted); font-size: 12px; }
+${B} .tce-zip-row { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; cursor: pointer; }
+${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; }
+@media (prefers-color-scheme: light) {
+  ${B} { --tce-bg: #ffffff; --tce-fg: #0f172a; --tce-muted: #64748b; --tce-border: rgba(15,23,42,.14); --tce-surface: #f1f5f9; --tce-accent: #c15f3c; --tce-focus: #2563eb; }
+}
+`;
+
+  function ensureBatchStyles() {
+    ensureStyles();
+    if (document.getElementById(BATCH_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = BATCH_STYLE_ID;
+    style.textContent = BATCH_CSS;
+    (document.head || document.documentElement || document.body).appendChild(style);
+  }
+
+  // Lists the open project's chats on /project/<id>, else the recent chats.
+  async function listBatchChats() {
+    const orgId = getOrgIdFromCookie();
+    if (!orgId) throw new Error('No Claude organization found (lastActiveOrg cookie missing). Sign in to claude.ai and reload.');
+    const projectId = getProjectIdFromUrl();
+    const chats = projectId ? await listProjectChats(orgId, projectId) : await listRecentChats(orgId);
+    return { chats, projectId, label: projectId ? projectLabel(projectId) : 'claude_chats' };
+  }
+
+  // Indexes of chats whose title contains every word of the query, any case.
+  function filterChats(chats, query) {
+    const words = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    return chats.flatMap((c, i) => {
+      const name = (c.name || 'Untitled').toLowerCase();
+      return words.every((w) => name.includes(w)) ? [i] : [];
+    });
+  }
+
+  // Lists the chats (read-only GETs), then shows the picker. Export runs on
+  // startProjectExport's batch runner with only the checked chats.
+  async function openBatchDialog() {
+    if (document.getElementById(BATCH_ID)) { ui.closeBatch?.(true); return; }
+    if (STATE.isExporting) { notify('An export is already running.'); return; }
+    STATE.isExporting = true;
+    setExportingUI(true);
+    const statusDiv = createStatus();
+    statusDiv.textContent = getProjectIdFromUrl() ? 'Listing project chats...' : 'Listing recent chats...';
+    let listed;
+    try {
+      listed = await listBatchChats();
+      if (!listed.chats.length) throw new Error('No chats found.');
+      statusDiv.remove();
+    } catch (error) {
+      setStatusState(statusDiv, 'error');
+      statusDiv.textContent = `Batch export failed: ${error.message}`;
+      notify(`Batch export failed: ${error.message}`);
+      setTimeout(() => statusDiv.remove(), 3500);
+      return;
+    } finally {
+      STATE.isExporting = false;
+      setExportingUI(false);
+    }
+    buildBatchDialog(listed);
+  }
+
+  function buildBatchDialog({ chats, projectId, label }) {
+    ensureBatchStyles();
+    const total = chats.length;
+    const selected = new Set();
+    let shown = chats.map((_, i) => i);
+
+    const dlg = el('div', { id: BATCH_ID }, {
+      role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': `${BATCH_ID}-title`,
+    });
+    const title = el('h2', { className: 'tce-title', id: `${BATCH_ID}-title`,
+      textContent: projectId ? `Batch export: ${label}` : 'Batch export recent chats' });
+
+    const filter = el('input', { type: 'search', className: 'tce-filter', placeholder: 'Filter by title', autocomplete: 'off' },
+      { 'aria-label': 'Filter chats by title', 'aria-controls': `${BATCH_ID}-list`, 'aria-describedby': `${BATCH_ID}-count` });
+    const allBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Select all' },
+      { 'aria-label': 'Select all shown chats' });
+    const noneBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Select none' },
+      { 'aria-label': 'Clear the shown chats' });
+    const bar = el('div', { className: 'tce-bar' });
+    bar.append(filter, allBtn, noneBtn);
+
+    const list = el('div', { className: 'tce-list', id: `${BATCH_ID}-list` },
+      { role: 'group', 'aria-label': projectId ? 'Chats in this project' : 'Recent chats' });
+    const rows = chats.map((chat, i) => {
+      const row = el('label', { className: 'tce-msg' });
+      const name = chat.name || 'Untitled';
+      const when = formatTimestamp(chat.updated) ?? '';
+      const cb = el('input', { type: 'checkbox', checked: false },
+        { 'aria-label': when ? `${name}, ${when}` : name });
+      cb.addEventListener('change', () => {
+        if (cb.checked) selected.add(i); else selected.delete(i);
+        sync();
+      });
+      row.append(cb, el('span', { className: 'tce-who', textContent: name }), el('span', { className: 'tce-snip', textContent: when }));
+      list.appendChild(row);
+      return { row, cb };
+    });
+
+    const count = el('div', { className: 'tce-count', id: `${BATCH_ID}-count` },
+      { role: 'status', 'aria-live': 'polite' });
+    const exportBtn = el('button', { type: 'button', className: 'tce-btn tce-primary', textContent: 'Export selected' });
+    const cancelBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Cancel' });
+    // Same preference as project export's "Download as one ZIP" (#24).
+    const zipBox = el('input', { type: 'checkbox', className: 'tce-zip', checked: !!prefs.projectZip });
+    zipBox.addEventListener('change', () => savePref('projectZip', zipBox.checked));
+    const zipRow = el('label', { className: 'tce-zip-row' });
+    zipRow.append(zipBox, el('span', { textContent: 'Download as one ZIP' }));
+    const actions = el('div', { className: 'tce-bar' });
+    actions.append(exportBtn, cancelBtn, zipRow);
+
+    function sync() {
+      const visible = new Set(shown);
+      rows.forEach(({ row, cb }, i) => { cb.checked = selected.has(i); row.hidden = !visible.has(i); });
+      count.textContent = `${selected.size} of ${total} chats selected` +
+        (shown.length < total ? ` · ${shown.length} shown` : '');
+      exportBtn.disabled = !selected.size;
+    }
+    function setShown(on) {
+      for (const i of shown) { if (on) selected.add(i); else selected.delete(i); }
+      sync();
+    }
+
+    filter.addEventListener('input', () => { shown = filterChats(chats, filter.value); sync(); });
+    filter.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
+    allBtn.addEventListener('click', () => setShown(true));
+    noneBtn.addEventListener('click', () => setShown(false));
+    exportBtn.addEventListener('click', () => {
+      if (!selected.size) return;
+      const picks = chats.filter((_, i) => selected.has(i));
+      close(true);
+      void startProjectExport(undefined, { chats: picks, projectId, label });
+    });
+    cancelBtn.addEventListener('click', () => close(true));
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(true); }
+    };
+    function close(restoreFocus) {
+      document.removeEventListener('keydown', onKey, true);
+      dlg.remove();
+      ui.closeBatch = null;
+      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-gear')?.focus();
+    }
+    document.addEventListener('keydown', onKey, true);
+    ui.closeBatch = close;
+
+    dlg.append(title, bar, list, count, actions);
+    sync();
+    document.body.appendChild(dlg);
+    filter.focus();
+    return dlg;
+  }
+
   // ---------- usage UI ----------
 
   function usageRefreshButton() {
@@ -2195,14 +2410,17 @@ ${rows}
   // (#25): sequential, rate-limited GETs, one file per chat plus a JSON
   // manifest, a Cancel button, and per-chat errors that don't stop the batch.
   // Always downloads; the clipboard option doesn't apply to many files.
-  async function startProjectExport(formatOverride) {
+  // picked: { chats, projectId, label } from the batch dialog (#25); without
+  // it the open project's chats are listed and all of them exported.
+  async function startProjectExport(formatOverride, picked = null) {
     if (STATE.isExporting) { notify('An export is already running.'); return null; }
     STATE.isExporting = true;
+    const kind = picked ? 'Batch' : 'Project';
     const statusDiv = createStatus();
-    const text = el('span', { textContent: 'Listing project chats...' });
+    const text = el('span', { textContent: picked ? 'Starting batch export...' : 'Listing project chats...' });
     const ctl = { cancelled: false };
     const cancelBtn = el('button', { type: 'button', className: 'tce-cancel', textContent: 'Cancel' },
-      { 'aria-label': 'Cancel project export' });
+      { 'aria-label': `Cancel ${kind.toLowerCase()} export` });
     cancelBtn.addEventListener('click', () => {
       ctl.cancelled = true;
       cancelBtn.disabled = true;
@@ -2214,13 +2432,16 @@ ${rows}
     let manifest = null;
 
     try {
-      const projectId = getProjectIdFromUrl();
-      if (!projectId) throw new Error('Open a project to export its chats.');
-      const orgId = getOrgIdFromCookie();
-      if (!orgId) throw new Error('No Claude organization found (lastActiveOrg cookie missing). Sign in to claude.ai and reload.');
-
-      const chats = await listProjectChats(orgId, projectId);
-      if (!chats.length) throw new Error('This project has no chats to export.');
+      const projectId = picked ? (picked.projectId ?? null) : getProjectIdFromUrl();
+      let chats = picked?.chats;
+      if (!chats) {
+        if (!projectId) throw new Error('Open a project to export its chats.');
+        const orgId = getOrgIdFromCookie();
+        if (!orgId) throw new Error('No Claude organization found (lastActiveOrg cookie missing). Sign in to claude.ai and reload.');
+        chats = await listProjectChats(orgId, projectId);
+        if (!chats.length) throw new Error('This project has no chats to export.');
+      }
+      if (!chats.length) throw new Error('No chats selected.');
       const stamp = datestamp();
       const total = chats.length;
       let failed = 0;
@@ -2263,6 +2484,7 @@ ${rows}
         exporter: 'claude-ai-chat-exporter',
         version: VERSION,
         project_uuid: projectId,
+        source: picked ? 'selection' : 'project',
         exported_at: new Date().toISOString(),
         format,
         total,
@@ -2279,7 +2501,7 @@ ${rows}
           };
         }),
       };
-      const label = sanitizeFilename(projectLabel(projectId));
+      const label = sanitizeFilename(picked?.label ?? projectLabel(projectId));
       if (zip) {
         manifest.archive = 'zip';
         zip.entries.push({ name: zip.unique('manifest.json'), data: JSON.stringify(manifest, null, 2) });
@@ -2297,9 +2519,9 @@ ${rows}
       void refreshUsage();
     } catch (error) {
       setStatusState(statusDiv, 'error');
-      text.textContent = `Project export failed: ${error.message}`;
+      text.textContent = `${kind} export failed: ${error.message}`;
       console.error('[Claude Exporter]', error);
-      notify(`Project export failed: ${error.message}`);
+      notify(`${kind} export failed: ${error.message}`);
     } finally {
       cancelBtn.remove();
       STATE.isExporting = false;
@@ -2405,6 +2627,7 @@ ${rows}
       GM_registerMenuCommand('Export chat as HTML', () => void startExport('html'));
       GM_registerMenuCommand('Export all chats in this project', () => void startProjectExport());
       GM_registerMenuCommand('Export selected messages…', () => void openSelectDialog());
+      GM_registerMenuCommand('Batch export chats…', () => void openBatchDialog());
       GM_registerMenuCommand('Toggle options panel', () => togglePanel());
     }
 

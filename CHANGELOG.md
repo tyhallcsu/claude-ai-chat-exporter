@@ -11,6 +11,11 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - Project bulk export (#39) has a **Download as one ZIP** option: every chat, its attachment text and the manifest in a single `.zip`, so the browser doesn't ask to allow multiple downloads.
 - A small built-in STORE (uncompressed) ZIP writer with CRC32; no new `@grant`, `@connect` or `@require`.
 - Offline tests: ZIP structure parsed back (local headers, central directory, CRCs), CRC32 known vectors, entry-name sanitizing, the attachment manifest and both download paths.
+- Batch export of picked chats (#25). "Batch export…" in the options panel (or the userscript menu) lists your recent chats, or the open project's chats on a `/project/<id>` page, with checkboxes, a title filter, Select all / Select none (on the shown chats) and a live "N of M chats selected" count. Export selected runs the checked chats through the project-export batch runner (one file per chat, progress, Cancel, HTTP 429 backoff, per-chat errors) and downloads a JSON manifest with `"source": "selection"`. The recent-chat list uses read-only GETs of `chat_conversations_v2` (limit/offset pages), falling back to `chat_conversations`; both shapes are unconfirmed. Native controls; Escape closes the dialog and returns focus to the ⚙ button.
+- The batch dialog has the same **Download as one ZIP** option as project export (#24, shared preference): the picked chats, their attachment text and `manifest.json` land in one `claude_chats_<date>.zip`.
+
+### Changed
+- Project and recent-chat lists share one reader (pagination, dedupe, 401/403 handling). Chat list entries keep `updated_at` for display. The project export manifest adds `"source": "project"`.
 
 ## [2026.12.10.1] - 2026-12-10
 
