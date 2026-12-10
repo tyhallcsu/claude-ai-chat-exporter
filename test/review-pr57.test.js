@@ -29,3 +29,21 @@ test('PR57 D2: multi-character separators redact the whole number', () => {
     assert.doesNotMatch(out, /\d{2,}/, `${input} -> ${out}`);
   }
 });
+
+// R57-D3 (round 3): the 8-15 digit lookahead counts digits across [ .()-]*,
+// so it also counts digits AFTER the number when only a full stop, space,
+// dash or bracket separates them. A sentence that ends with the number and
+// goes on with a figure ("... 0958. 2026 rates apply.") pushes the count past
+// 15, the lookahead fails and the whole phone number is exported unredacted.
+test('PR57 D3: a number followed by ". 2026" (or ") 2026") is still redacted', () => {
+  const { api } = load();
+  const rules = api.redactionRules({ redactEmails: false, redactPhones: true, redactUrls: false, redactCustom: '' });
+  for (const input of [
+    'Call +44 20 7946 0958. 2026 rates apply.',
+    'My number is +44 7700 900123. 1500 people saw it',
+    '(tel +44 20 7946 0958) 2026',
+  ]) {
+    const out = api.redactText(input, rules);
+    assert.doesNotMatch(out, /7946|900123/, `${input} -> ${out}`);
+  }
+});
