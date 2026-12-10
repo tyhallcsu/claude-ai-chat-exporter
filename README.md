@@ -46,6 +46,7 @@ Open either link in a browser with [Tampermonkey](https://www.tampermonkey.net/)
 - **Three formats** — Markdown (default), JSON (full structured dump), HTML (standalone styled page).
 - **Settings panel** — toggle thinking blocks, tool calls, attachments, timestamps, and clipboard-vs-download.
 - **Usage tracker** — shows your Claude session and weekly usage limits (percent used and time until reset) under the chat composer and in the options panel. It's on by default and each placement can be turned off. It reads the same usage data as Claude's own settings page, and a failed usage lookup never affects exports. The idea was inspired by [Claude Inline Usage Tracker](https://greasyfork.org/en/scripts/567949-claude-inline-usage-tracker) by LMFuture; this is an independent implementation.
+- **Project bulk export** — on a project page (`https://claude.ai/project/<id>`), **⚙ → Export all chats in this project** (or the menu command) downloads every chat in the project, one file per chat, in the current format, plus a JSON manifest that lists each chat as exported, failed (with the reason) or skipped. Chats are fetched one at a time with a pause between them, rate-limit responses (HTTP 429) are retried with backoff, one chat failing doesn't stop the rest, and the status toast shows progress with a **Cancel** button. Your browser may ask once to allow multiple downloads. Bulk export always downloads; the clipboard option doesn't apply.
 - **Keyboard shortcut** — `Alt+Shift+E` triggers an export with the current format.
 - **Menu commands** — per-format export entries in the userscript manager menu.
 - **Safe clipboard patching** — the DOM fallback always restores `navigator.clipboard.writeText` in `finally`, after the capture attempt, including when that attempt throws. This does not guarantee a complete fallback export.
@@ -172,7 +173,7 @@ The following are **proposals and known issues, not shipped capabilities**. Each
 - [Add an export preview with redaction and explicit JSON filtering](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/22)
 - [Export selected messages or a range from the active thread](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/23)
 - [Offer an optional ZIP archive with accessible original attachments](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/24)
-- [Add user-selected batch exports with progress and cancellation](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/25)
+- [Add user-selected batch exports with progress and cancellation](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/25) (the batch runner exists for project bulk export, #39; selecting individual chats is still open)
 - [Add an offline regression suite for export fidelity and browser failures](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/26)
 
 ### Fixed in v2026.09.29.2
