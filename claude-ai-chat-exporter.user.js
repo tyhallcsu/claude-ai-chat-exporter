@@ -994,6 +994,63 @@
     return leaves[0]?.uuid ?? messages[messages.length - 1]?.uuid;
   }
 
+  // ---------- message selection (#23) ----------
+
+  // Parses '1-3, 5' (1-based, inclusive) into a Set of 0-based thread indexes.
+  // Returns null when any part is malformed or outside 1..total.
+  function parseRange(spec, total) {
+    const picked = new Set();
+    const parts = String(spec ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+    if (!parts.length) return null;
+    for (const part of parts) {
+      const m = part.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/);
+      if (!m) return null;
+      let a = Number(m[1]);
+      let b = m[2] ? Number(m[2]) : a;
+      if (a > b) [a, b] = [b, a];
+      if (a < 1 || b > total) return null;
+      for (let i = a; i <= b; i++) picked.add(i - 1);
+    }
+    return picked;
+  }
+
+  // Keeps the selected messages in thread order and replaces each run of
+  // skipped messages with one marker: { omitted: true, count, from, to }
+  // (1-based positions). No selection means the whole thread, unchanged.
+  function applySelection(thread, selected) {
+    if (!selected) return thread;
+    const out = [];
+    let gap = null;
+    thread.forEach((msg, i) => {
+      if (selected.has(i)) {
+        if (gap) { out.push(gap); gap = null; }
+        out.push({ ...msg, position: i + 1 });
+      } else if (gap) {
+        gap.to = i + 1;
+        gap.count++;
+      } else {
+        gap = { omitted: true, count: 1, from: i + 1, to: i + 1 };
+      }
+    });
+    if (gap) out.push(gap);
+    return out;
+  }
+
+  function omittedText(gap) {
+    const span = gap.from === gap.to ? `#${gap.from}` : `#${gap.from}–#${gap.to}`;
+    return `${gap.count} message${gap.count === 1 ? '' : 's'} omitted (${span})`;
+  }
+
+  function senderLabel(msg) {
+    const who = msg.sender === 'human' ? 'Human' : 'Claude';
+    return msg.position ? `${who} (#${msg.position})` : who;
+  }
+
+  function messagePreview(msg, max = 90) {
+    const text = renderMessageToMarkdown(msg).replace(/\s+/g, ' ').trim();
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text || '[empty]';
+  }
+
   // ---------- content rendering ----------
 
   // Fence longer than any backtick run inside body, so content can't close it early.
@@ -1065,13 +1122,15 @@
       `- **Exported:** ${new Date().toISOString()}`,
       `- **Exporter:** Claude AI Chat Exporter v${VERSION}`,
       meta.url ? `- **Source:** ${meta.url}` : null,
+      meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
       '',
       '---',
       '',
     ].filter((l) => l !== null).join('\n');
 
     const body = thread.map((msg) => {
-      const sender = msg.sender === 'human' ? 'Human' : 'Claude';
+      if (msg.omitted) return `*[${omittedText(msg)}]*\n`;
+      const sender = senderLabel(msg);
       const ts = prefs.includeTimestamps ? formatTimestamp(msg.created_at) : null;
       const heading = ts ? `## ${sender} — ${ts}` : `## ${sender}`;
       const content = renderMessageToMarkdown(msg);
@@ -1089,7 +1148,9 @@
       title: meta.title,
       conversation_id: data?.uuid ?? null,
       model: data?.model ?? null,
-      messages: thread.map((m) => ({
+      ...(meta.selection ? { selection: meta.selection } : {}),
+      messages: thread.map((m) => (m.omitted ? { omitted: true, count: m.count, from: m.from, to: m.to } : {
+        ...(m.position ? { position: m.position } : {}),
         uuid: m.uuid,
         sender: m.sender,
         created_at: m.created_at,
@@ -1122,11 +1183,12 @@
 
   function buildHtml(thread, meta) {
     const rows = thread.map((msg) => {
+      if (msg.omitted) return `<p class="omitted" role="note">${escapeHtml(omittedText(msg))}</p>`;
       const sender = msg.sender === 'human' ? 'Human' : 'Claude';
       const ts = prefs.includeTimestamps ? formatTimestamp(msg.created_at) : '';
       const html = markdownToHtml(renderMessageToMarkdown(msg));
       return `<section class="msg ${sender.toLowerCase()}">
-  <header><span class="who">${sender}</span>${ts ? `<span class="ts">${escapeHtml(ts)}</span>` : ''}</header>
+  <header><span class="who">${escapeHtml(senderLabel(msg))}</span>${ts ? `<span class="ts">${escapeHtml(ts)}</span>` : ''}</header>
   <div class="body">${html}</div>
 </section>`;
     }).join('\n');
@@ -1145,11 +1207,12 @@
   .msg header { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: .5rem; }
   .msg .ts { font-weight: 400; color: #888; font-size: 12px; }
   .msg p { margin: 0 0 .75rem; white-space: pre-wrap; }
+  .omitted { margin: 0 0 1rem; padding: .4rem 1rem; border: 1px dashed color-mix(in srgb, currentColor 30%, transparent); border-radius: 8px; color: #888; font-style: italic; text-align: center; }
   pre.code { background: #0b1020; color: #d6deeb; padding: .9rem 1rem; border-radius: 8px; overflow-x: auto; font: 12.5px/1.5 ui-monospace,Menlo,monospace; }
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -1276,6 +1339,7 @@ ${rows}
     status: 'tyhallcsu-claude-exporter-status',
     usage: 'tyhallcsu-claude-exporter-usage',
     style: 'tyhallcsu-claude-exporter-style',
+    select: 'tyhallcsu-claude-exporter-select',
   };
 
   const LINKS = {
@@ -1307,14 +1371,14 @@ ${rows}
   // Static stylesheet: no interpolated values. Scoped under our element ids.
   const CSS = `
 #tyhallcsu-claude-exporter-button, #tyhallcsu-claude-exporter-panel, #tyhallcsu-claude-exporter-status,
-#tyhallcsu-claude-exporter-usage {
+#tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-select {
   --tce-bg: #0f172a; --tce-fg: #e2e8f0; --tce-muted: #94a3b8; --tce-border: rgba(148,163,184,.22);
   --tce-surface: #1e293b; --tce-accent: #d97757; --tce-accent-fg: #fff; --tce-focus: #60a5fa;
   --tce-ok: #15803d; --tce-err: #b91c1c; --tce-info: #1d4ed8;
   --tce-use-ok: #3b82f6; --tce-use-warn: #d97706; --tce-use-danger: #dc2626;
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; box-sizing: border-box;
 }
-#tyhallcsu-claude-exporter-button *, #tyhallcsu-claude-exporter-panel * { box-sizing: border-box; }
+#tyhallcsu-claude-exporter-button *, #tyhallcsu-claude-exporter-panel *, #tyhallcsu-claude-exporter-select * { box-sizing: border-box; }
 #tyhallcsu-claude-exporter-button {
   position: fixed; bottom: 18px; right: 18px; z-index: 2147483647; display: flex; gap: 6px;
 }
@@ -1366,6 +1430,30 @@ ${rows}
   border-top: 1px solid var(--tce-border); font-size: 12px;
 }
 #tyhallcsu-claude-exporter-panel .tce-hint { margin-left: auto; color: var(--tce-muted); font-size: 11px; }
+#tyhallcsu-claude-exporter-select {
+  position: fixed; bottom: 70px; right: 18px; z-index: 2147483647; width: 420px; max-width: calc(100vw - 36px);
+  max-height: calc(100vh - 100px); display: flex; flex-direction: column; gap: 8px;
+  background: var(--tce-bg); color: var(--tce-fg); border: 1px solid var(--tce-border); border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0,0,0,.4); padding: 14px 16px 12px; animation: tce-in .14s ease-out;
+}
+#tyhallcsu-claude-exporter-select .tce-title { margin: 0; font-size: 14px; font-weight: 700; }
+:is(#tyhallcsu-claude-exporter-panel, #tyhallcsu-claude-exporter-select) .tce-btn {
+  padding: 6px 10px; border: 1px solid var(--tce-border); border-radius: 8px; background: var(--tce-surface);
+  color: var(--tce-fg); font: 600 12px system-ui, sans-serif; cursor: pointer;
+}
+:is(#tyhallcsu-claude-exporter-panel, #tyhallcsu-claude-exporter-select) .tce-btn:disabled { opacity: .5; cursor: not-allowed; }
+#tyhallcsu-claude-exporter-select .tce-btn.tce-primary { background: var(--tce-accent); color: var(--tce-accent-fg); border-color: transparent; }
+#tyhallcsu-claude-exporter-panel .tce-select-open { width: 100%; margin-top: 8px; }
+#tyhallcsu-claude-exporter-select .tce-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#tyhallcsu-claude-exporter-select .tce-range { flex: 1; min-width: 0; padding: 5px 8px; font: inherit; font-size: 12px; color: inherit; background: transparent; border: 1px solid var(--tce-border); border-radius: 6px; }
+#tyhallcsu-claude-exporter-select .tce-list { overflow-y: auto; min-height: 60px; border: 1px solid var(--tce-border); border-radius: 8px; }
+#tyhallcsu-claude-exporter-select .tce-msg { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; cursor: pointer; border-bottom: 1px solid var(--tce-border); }
+#tyhallcsu-claude-exporter-select .tce-msg:last-child { border-bottom: none; }
+#tyhallcsu-claude-exporter-select .tce-msg input { margin-top: 2px; flex: none; }
+#tyhallcsu-claude-exporter-select .tce-who { flex: none; font-weight: 600; }
+#tyhallcsu-claude-exporter-select .tce-snip { min-width: 0; color: var(--tce-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tyhallcsu-claude-exporter-select .tce-count { color: var(--tce-muted); font-size: 12px; }
+#tyhallcsu-claude-exporter-select .tce-count[data-invalid="true"] { color: var(--tce-use-danger); }
 #tyhallcsu-claude-exporter-usage {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 14px;
   width: 100%; max-width: 100%; margin: 6px 0 0; padding: 0 10px;
@@ -1406,7 +1494,7 @@ ${rows}
 #tyhallcsu-claude-exporter-panel .tce-u-reset, #tyhallcsu-claude-exporter-panel .tce-u-meta { color: var(--tce-muted); font-size: 11px; }
 #tyhallcsu-claude-exporter-panel .tce-u-meta { display: flex; align-items: center; justify-content: space-between; }
 #tyhallcsu-claude-exporter-button :focus-visible, #tyhallcsu-claude-exporter-panel :focus-visible,
-#tyhallcsu-claude-exporter-usage :focus-visible {
+#tyhallcsu-claude-exporter-usage :focus-visible, #tyhallcsu-claude-exporter-select :focus-visible {
   outline: 2px solid var(--tce-focus); outline-offset: 2px;
 }
 #tyhallcsu-claude-exporter-status {
@@ -1420,7 +1508,7 @@ ${rows}
 #tyhallcsu-claude-exporter-panel .tce-project { width: 100%; margin: 2px 0 6px; padding: 6px 8px; font: inherit; font-size: 12px; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 6px; cursor: pointer; }
 @keyframes tce-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-color-scheme: light) {
-  #tyhallcsu-claude-exporter-button, #tyhallcsu-claude-exporter-panel {
+  #tyhallcsu-claude-exporter-button, #tyhallcsu-claude-exporter-panel, #tyhallcsu-claude-exporter-select {
     --tce-bg: #ffffff; --tce-fg: #0f172a; --tce-muted: #64748b; --tce-border: rgba(15,23,42,.14);
     --tce-surface: #f1f5f9; --tce-accent: #c15f3c; --tce-focus: #2563eb;
   }
@@ -1429,7 +1517,7 @@ ${rows}
 }
 @media (prefers-reduced-motion: reduce) {
   #tyhallcsu-claude-exporter-button *, #tyhallcsu-claude-exporter-panel, #tyhallcsu-claude-exporter-panel *,
-  #tyhallcsu-claude-exporter-status, #tyhallcsu-claude-exporter-panel .tce-switch::after {
+  #tyhallcsu-claude-exporter-status, #tyhallcsu-claude-exporter-panel .tce-switch::after, #tyhallcsu-claude-exporter-select {
     transition: none !important; animation: none !important;
   }
   #tyhallcsu-claude-exporter-button .tce-fab:hover:not(:disabled) { transform: none; }
@@ -1438,7 +1526,7 @@ ${rows}
 
   const EXPORT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>';
 
-  const ui = { exportBtn: null, exportLabel: null, closePanel: null, usageBox: null };
+  const ui = { exportBtn: null, exportLabel: null, closePanel: null, closeSelect: null, usageBox: null };
 
   function ensureStyles() {
     if (document.getElementById(IDS.style)) return;
@@ -1604,6 +1692,10 @@ ${rows}
       el('span', { className: 'tce-hint', textContent: 'Alt+Shift+E' }),
     );
 
+    const selectBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Select messages to export…' },
+      { 'aria-haspopup': 'dialog', 'aria-controls': IDS.select });
+    selectBtn.addEventListener('click', () => { close(false); void openSelectDialog(); });
+
     // Project pages: bulk export every chat in the project (#39).
     const projectBox = el('div');
     if (getProjectIdFromUrl()) {
@@ -1612,7 +1704,7 @@ ${rows}
       projectBox.append(el('div', { className: 'tce-label', textContent: 'Project' }), projectBtn);
     }
 
-    panel.append(head, fmtLabel, seg, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
+    panel.append(head, fmtLabel, seg, selectBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
 
     const onKey = (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
@@ -1637,6 +1729,128 @@ ${rows}
 
     document.body.appendChild(panel);
     (segBtns.find((b) => b.tabIndex === 0) || closeBtn).focus();
+  }
+
+  // ---------- selection dialog (#23) ----------
+
+  // Loads the active thread, then lists its messages with checkboxes, a
+  // range box, select all / reset and a live count. Export reuses startExport
+  // with the already-loaded thread, so nothing is fetched twice.
+  async function openSelectDialog() {
+    if (document.getElementById(IDS.select)) { ui.closeSelect?.(true); return; }
+    if (STATE.isExporting) { notify('An export is already running.'); return; }
+    STATE.isExporting = true;
+    setExportingUI(true);
+    const statusDiv = createStatus();
+    let loaded;
+    try {
+      loaded = await loadThread(statusDiv);
+      statusDiv.remove();
+    } catch (error) {
+      setStatusState(statusDiv, 'error');
+      statusDiv.textContent = `Export failed: ${error.message}`;
+      notify(`Export failed: ${error.message}`);
+      setTimeout(() => statusDiv.remove(), 3500);
+      return;
+    } finally {
+      STATE.isExporting = false;
+      setExportingUI(false);
+    }
+    buildSelectDialog(loaded);
+  }
+
+  function buildSelectDialog({ data, thread }) {
+    ensureStyles();
+    const total = thread.length;
+    const selected = new Set(thread.map((_, i) => i));
+
+    const dlg = el('div', { id: IDS.select }, {
+      role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'tyhallcsu-claude-exporter-select-title',
+    });
+    const title = el('h2', { className: 'tce-title', id: 'tyhallcsu-claude-exporter-select-title', textContent: 'Select messages to export' });
+
+    const range = el('input', { type: 'text', className: 'tce-range', placeholder: `Range, e.g. 1-${Math.min(3, total)}, ${total}`, autocomplete: 'off' },
+      { 'aria-label': `Message range, 1 to ${total}`, 'aria-describedby': 'tyhallcsu-claude-exporter-select-count' });
+    const applyBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Apply range' });
+    const allBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Select all' });
+    const resetBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Reset' },
+      { 'aria-label': 'Reset: clear the selection' });
+    const bar = el('div', { className: 'tce-bar' });
+    bar.append(range, applyBtn, allBtn, resetBtn);
+
+    const list = el('div', { className: 'tce-list' }, { role: 'group', 'aria-label': 'Messages in the active thread' });
+    const boxes = thread.map((msg, i) => {
+      const row = el('label', { className: 'tce-msg' });
+      const who = `#${i + 1} ${msg.sender === 'human' ? 'Human' : 'Claude'}`;
+      const snip = messagePreview(msg);
+      const cb = el('input', { type: 'checkbox', checked: true }, { 'aria-label': `${who}: ${snip}` });
+      cb.addEventListener('change', () => {
+        if (cb.checked) selected.add(i); else selected.delete(i);
+        sync();
+      });
+      row.append(cb, el('span', { className: 'tce-who', textContent: who }), el('span', { className: 'tce-snip', textContent: snip }));
+      list.appendChild(row);
+      return cb;
+    });
+
+    const count = el('div', { className: 'tce-count', id: 'tyhallcsu-claude-exporter-select-count' },
+      { role: 'status', 'aria-live': 'polite' });
+    const exportBtn = el('button', { type: 'button', className: 'tce-btn tce-primary', textContent: 'Export selected' });
+    const cancelBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Cancel' });
+    const actions = el('div', { className: 'tce-bar' });
+    actions.append(exportBtn, cancelBtn);
+
+    function sync(note = '') {
+      boxes.forEach((cb, i) => { cb.checked = selected.has(i); });
+      const omitted = total - selected.size;
+      count.textContent = note || `${selected.size} of ${total} messages selected${omitted ? ` · ${omitted} omitted` : ''}`;
+      count.setAttribute('data-invalid', String(!!note));
+      exportBtn.disabled = !selected.size;
+    }
+    function setAll(on) {
+      selected.clear();
+      if (on) thread.forEach((_, i) => selected.add(i));
+      sync();
+    }
+    function applyRange() {
+      const picked = parseRange(range.value, total);
+      if (!picked) { sync(`Enter positions or ranges between 1 and ${total}, e.g. 2-5, 8.`); return; }
+      selected.clear();
+      picked.forEach((i) => selected.add(i));
+      sync();
+    }
+
+    applyBtn.addEventListener('click', applyRange);
+    range.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyRange(); }
+    });
+    allBtn.addEventListener('click', () => setAll(true));
+    resetBtn.addEventListener('click', () => { range.value = ''; setAll(false); });
+    exportBtn.addEventListener('click', () => {
+      if (!selected.size) return;
+      const picks = new Set(selected);
+      close(true);
+      void startExport(undefined, { data, thread, selected: picks });
+    });
+    cancelBtn.addEventListener('click', () => close(true));
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(true); }
+    };
+    function close(restoreFocus) {
+      document.removeEventListener('keydown', onKey, true);
+      dlg.remove();
+      ui.closeSelect = null;
+      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-fab')?.focus();
+    }
+    document.addEventListener('keydown', onKey, true);
+    ui.closeSelect = close;
+
+    dlg.append(title, bar, list, count, actions);
+    sync();
+    document.body.appendChild(dlg);
+    range.focus();
+    return dlg;
   }
 
   // ---------- usage UI ----------
@@ -1875,7 +2089,32 @@ ${rows}
     return manifest;
   }
 
-  async function startExport(formatOverride) {
+  // Fetches the conversation and resolves the active thread (API, RPC, then
+  // the copy-button fallback). Shared by full and selected exports.
+  async function loadThread(statusDiv) {
+    if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
+    statusDiv.textContent = 'Fetching conversation...';
+    STATE.chatApiStatus = null;
+    STATE.rpcFailures = [];
+    const data = await fetchConversationData();
+    let thread;
+
+    // Share routes throw from fetchConversationData on failure, so only
+    // chat routes reach the copy-button fallback.
+    if (data?.chat_messages?.length) {
+      thread = buildActiveThread(data);
+    } else {
+      statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
+      thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
+    }
+
+    if (!thread.length) throw new Error('No messages were captured.');
+    return { data, thread };
+  }
+
+  // picked: { data, thread, selected } from the selection dialog (#23);
+  // without it the whole active thread is fetched and exported.
+  async function startExport(formatOverride, picked = null) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
     STATE.isExporting = true;
     const statusDiv = createStatus();
@@ -1883,27 +2122,16 @@ ${rows}
     const format = formatOverride ?? prefs.format;
 
     try {
-      if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
-      statusDiv.textContent = 'Fetching conversation...';
-      STATE.chatApiStatus = null;
-      STATE.rpcFailures = [];
-      const data = await fetchConversationData();
-      let thread;
-
-      // Share routes throw from fetchConversationData on failure, so only
-      // chat routes reach the copy-button fallback.
-      if (data?.chat_messages?.length) {
-        thread = buildActiveThread(data);
-      } else {
-        statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
-        thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
-      }
-
-      if (!thread.length) throw new Error('No messages were captured.');
+      const { data, thread: fullThread } = picked ?? await loadThread(statusDiv);
+      const selected = picked?.selected ?? null;
+      if (selected && !selected.size) throw new Error('No messages selected.');
+      const thread = applySelection(fullThread, selected);
+      const count = thread.filter((m) => !m.omitted).length;
 
       const meta = {
         title: resolveTitle(data),
         url: window.location.href,
+        selection: selected ? { selected: count, total: fullThread.length } : null,
       };
       const { content, ext, mime } = renderExport(thread, meta, data, format);
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
@@ -1912,7 +2140,7 @@ ${rows}
         const copied = await Promise.resolve(copyToClipboard(content));
         if (!copied) throw new Error('Clipboard write failed');
         setStatusState(statusDiv, 'success');
-        statusDiv.textContent = `Copied ${format} to clipboard (${thread.length} messages)`;
+        statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)`;
         notify(`Copied ${format} to clipboard`);
       } else {
         downloadFile(content, filename, mime);
@@ -1945,6 +2173,7 @@ ${rows}
       GM_registerMenuCommand('Export chat as JSON', () => void startExport('json'));
       GM_registerMenuCommand('Export chat as HTML', () => void startExport('html'));
       GM_registerMenuCommand('Export all chats in this project', () => void startProjectExport());
+      GM_registerMenuCommand('Export selected messages…', () => void openSelectDialog());
       GM_registerMenuCommand('Toggle options panel', () => togglePanel());
     }
 
