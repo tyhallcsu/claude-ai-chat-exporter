@@ -11,21 +11,35 @@ by [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall) · Source a
 - **Three formats:** Markdown (`.md`), JSON (`.json`) and standalone HTML (`.html`, with all message text safely escaped).
 - **Rich content:** thinking blocks, tool calls and results, attachments, and timestamps. Each one can be switched on or off.
 - **Branched threads.** Follows the branch you're currently viewing.
-- **Usage tracker.** Shows your session and weekly usage limits under the chat box and in the options panel (on by default; each can be turned off). Inspired by [Claude Inline Usage Tracker](https://greasyfork.org/en/scripts/567949-claude-inline-usage-tracker); independent implementation.
+- **Usage tracker.** Shows your session and weekly usage limits for every organization on your account, under the chat box and in the options panel (on by default; each can be turned off). Inspired by [Claude Inline Usage Tracker](https://greasyfork.org/en/scripts/567949-claude-inline-usage-tracker); independent implementation.
+- **Export a range.** **⚙ → Select messages to export…** lets you tick messages or type a range like `1-3, 5`; skipped messages are marked as omitted.
+- **ZIP with attachments.** One `.zip` with the export, each attachment's extracted text and a `manifest.json`. Images and files with no text in the API response are listed as "not downloadable"; original files are not downloaded.
+- **Project export.** On a Project page, **Export all chats in this project** saves one file per chat plus a manifest, with progress, Cancel and rate-limit backoff. Tick **Download as one ZIP** to avoid your browser's multiple-downloads prompt.
+- **Batch export.** **⚙ → Batch export…** lists your recent chats (or the project's) with checkboxes, a title filter and Select all / none, then exports the ones you pick.
+- **Preview, redaction and JSON fields.** **⚙ → Preview…** shows the export before you save it. Optionally redact emails, phone numbers, URLs and your own words or `/regex/`, and choose which fields JSON keeps. Redaction is best-effort, so read the preview before sharing.
 - **Copy instead of download.** Optionally puts the export on your clipboard.
+- **Scheduled-task chats.** If the normal API says 404, the script tries claude.ai's own read-only RPC route first (response shape not yet confirmed), then Claude's copy buttons.
 - **Fallback.** On your own chats, falls back to Claude's copy buttons if the API is unavailable.
 
 ## Usage
 
 1. Open a Claude chat or a shared chat link.
 2. Click **Export** (bottom-right), press **Alt+Shift+E**, or use the userscript menu.
-3. Click **⚙** to choose the format and options.
+3. Click **⚙** to choose the format and options (including ZIP, Preview, range and batch export).
 
 Shared chats export only when your signed-in account has access to them. Otherwise the script says so clearly.
 
 ## Privacy
 
-Everything runs in your browser. The script only calls claude.ai's own API with your existing session and sends nothing anywhere else.
+Everything runs in your browser. The script only calls claude.ai's own API with your existing session, using read-only requests (it never changes your chats or settings), and uploads nothing. Each export feature uses only the conversation and chat-list requests it needs; ZIP, Preview and redaction add no requests.
+
+The one exception is an optional, **off-by-default** usage bridge. If you turn it on and paste a token, it sends redacted usage numbers (hashed org id, limit kind, percent, reset time; no cookies, emails or conversation text) to `127.0.0.1` on your own computer, at most once a minute. Nothing leaves your machine.
+
+## Troubleshooting
+
+- **Browser asks to allow multiple downloads:** project and batch export save one file per chat. Allow it once, or tick **Download as one ZIP**.
+- **Chat list empty or "could not list chats":** the chat-list endpoints are unconfirmed against live claude.ai and may differ for your account. Report your version in a GitHub issue.
+- **Scheduled-task chat exports without thinking or tools:** the RPC route is unconfirmed, so the script fell back to the copy buttons. Scroll so every message has loaded, then export again.
 
 ## Changelog
 
