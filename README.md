@@ -233,7 +233,20 @@ Start with an existing issue or [open a focused issue](https://github.com/tyhall
 
 Run `npm test` (Node 22+, no dependencies) for the offline regression suite, and `node --check claude-ai-chat-exporter.user.js` for a syntax check. CI runs both on every push and pull request.
 
-The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clipboard, DOM, timers and `GM_*` APIs, and uses synthetic fixtures in `test/fixtures/`. It makes no network requests and uses no real conversations. It covers owned and shared response shapes, flat and branched threads, all three formats, hostile-text escaping, attachment fences, preferences, clipboard failures, DOM-fallback timeouts and restoration, and the usage tracker. Known bugs are kept as `todo` tests with a note. It does not prove live Claude compatibility, and there is no real-browser smoke test yet.
+The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clipboard, DOM, timers and `GM_*` APIs, and uses synthetic fixtures in `test/fixtures/`. It makes no network requests and uses no real conversations. It covers owned and shared response shapes, flat and branched threads, all three formats, hostile-text escaping, attachment fences, preferences, clipboard failures, DOM-fallback timeouts and restoration, and the usage tracker. Known bugs are kept as `todo` tests with a note. It does not prove live Claude compatibility; see [Testing](#testing) for the browser harness.
+
+## Testing
+
+- `npm test`: the offline suite above. Node only, no install, no browser, no network.
+- `npm run e2e`: an end-to-end harness in headless Chromium ([Playwright](https://playwright.dev), a dev dependency). Run `npm install` once, and `npx playwright install chromium` if no Chromium for that Playwright version is cached.
+
+`e2e/server.mjs` serves a fake claude.ai on `127.0.0.1`: one stand-in chat page for every route and made-up JSON for the endpoints the script reads (`chat_conversations/<id>`, the paginated `chat_conversations_v2` list, the plain-array `projects/<id>/conversations` list; one chat returns 404 on both the REST and RPC routes). The page loads `e2e/gm-shim.js` (`GM_getValue`/`GM_setValue` on `localStorage`, and recorders for notifications, menu commands and the clipboard), then the unmodified userscript. The tests in `e2e/exporter.e2e.mjs` click through range export (#23), ZIP output (#24), preview with redaction and the JSON field filter (#22), project bulk export (#39) and the batch chat picker with one ZIP (#25), and check the downloaded files through Playwright's download events. After each test they also check:
+
+- No page threw an error.
+- No request went anywhere but the local server. Everything else is blocked.
+- Every API call was a GET. The only POSTs allowed are read-style `ConversationService` RPC methods.
+
+If Playwright or its browser isn't installed, the e2e tests are skipped with the reason shown. Set `E2E_REQUIRE=1` to make that a failure. Like `npm test`, this harness doesn't prove live claude.ai compatibility, because the endpoint shapes are the same guesses the fixtures use.
 
 ## Changelog
 
