@@ -333,7 +333,7 @@ test('prefs: stored GM values load at startup and change rendering', async () =>
 test('prefs: defaults when GM storage is empty or throws', () => {
   const defaults = {
     format: 'markdown', includeThinking: true, includeToolUse: true, includeAttachments: true,
-    includeTimestamps: true, copyInsteadOfDownload: false, showUsageInline: true, showUsageInPanel: true,
+    includeTimestamps: true, copyInsteadOfDownload: false, zipArchive: false, projectZip: false, showUsageInline: true, showUsageInPanel: true,
     sendUsageToTracker: false, trackerToken: '',
   };
   assert.deepEqual({ ...load().api.prefs }, defaults);

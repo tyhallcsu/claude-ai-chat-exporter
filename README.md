@@ -134,8 +134,12 @@ Standalone single-file HTML page with light/dark styling.
 | Include attachments | ✅ | Attachment names and available extracted text; no original-file download |
 | Include timestamps | ✅ | Show `created_at` in message headings |
 | Copy to clipboard | ❌ | Skip the download and copy the output instead |
+| Download as ZIP with attachments | ❌ | Download one `.zip` holding the export file, each attachment's extracted text (`attachments/`) and a `manifest.json`. Attachments with no contents in the API response (images, most uploaded files) are listed as "not downloadable". Ignored when **Copy to clipboard** is on |
+| Download as one ZIP (project pages) | ❌ | Project bulk export saves every chat, its attachment text and the manifest in a single `.zip`, so the browser doesn't ask about multiple downloads |
 
 Options persist across sessions via `GM_setValue`.
+
+ZIP archives are written in the browser with no compression and no extra network requests: they contain only what the conversation API already returned. Attachment text is saved as `<message number>_<file name>` (with `.txt` added when the original wasn't a text file); duplicate names get ` (2)`, ` (3)` and so on. The manifest lists every attachment as `included`, `not downloadable` or `skipped` (over the 256 MB archive limit) and never contains file URLs.
 
 The thinking, tool, and attachment toggles affect Markdown and HTML rendering. **JSON retains the active thread's raw content and attachment fields even when those toggles are off.** Its structured timestamps are retained too.
 
@@ -144,7 +148,7 @@ The thinking, tool, and attachment toggles affect Markdown and HTML rendering. *
 - The API request uses your existing signed-in browser session on the current Claude origin. This script contains no external upload endpoint; output is downloaded locally or copied to the clipboard. Treat exported files as private conversation data.
 - Claude's internal API, organization cookie, and page selectors may change. An API-first implementation is not a guarantee of compatibility with every current account or interface.
 - The DOM fallback captures copyable messages present on the page. Unloaded messages and rich API metadata may be missing. If a copy action times out, review the exported text and sender order before relying on the result.
-- Attachments are represented by names and available extracted content. Image content becomes an `[image]` placeholder; original images and uploaded files are not bundled.
+- Attachments are represented by names and available extracted content. Image content becomes an `[image]` placeholder; original images and uploaded files are not bundled, even in a ZIP (they appear in its manifest as "not downloadable").
 - HTML is a standalone styled document with a minimal renderer, not a full Markdown engine or a reproduction of Claude's interface.
 - If export fails, confirm you are on a conversation page, signed in, and the userscript is enabled for the page. If clipboard output is unavailable, turn off **Copy to clipboard** and try downloading. The current clipboard path may report success even when a browser write fails; verify the actual paste.
 
