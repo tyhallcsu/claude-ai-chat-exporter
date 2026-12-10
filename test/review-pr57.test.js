@@ -16,3 +16,16 @@ test('PR57 D1: parenthesised country code redacts the whole number', () => {
     assert.doesNotMatch(out, /\d{2,}/, `${input} -> ${out}`);
   }
 });
+
+// R57-D2 (round 2): the digit-count lookahead accepts runs of separators
+// ([ .()-]*), but the match body allows only one separator character between
+// groups, so a double space or " - " ends the match early and the remaining
+// digits of the number stay in the export.
+test('PR57 D2: multi-character separators redact the whole number', () => {
+  const { api } = load();
+  const rules = api.redactionRules({ redactEmails: false, redactPhones: true, redactUrls: false, redactCustom: '' });
+  for (const input of ['+44 20  7946 0958', '+44 20 - 7946 0958', '+44 20 7946 - 0958', '+44 (0) 20  7946 0958']) {
+    const out = api.redactText(input, rules);
+    assert.doesNotMatch(out, /\d{2,}/, `${input} -> ${out}`);
+  }
+});
