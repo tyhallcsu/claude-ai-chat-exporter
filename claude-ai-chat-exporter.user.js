@@ -2113,6 +2113,9 @@ ${B} .tce-who { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis
 ${B} .tce-snip { flex: none; color: var(--tce-muted); font-size: 11px; }
 ${B} .tce-count { color: var(--tce-muted); font-size: 12px; }
 ${B} .tce-zip-row { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; cursor: pointer; }
+${B} .tce-zip-row + .tce-zip-row { margin-left: 0; }
+${B} .tce-fmt { flex: none; width: auto; padding: 4px 6px; }
+${B} .tce-fmt option { color: #0f172a; }
 ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; }
 @media (prefers-color-scheme: light) {
   ${B} { --tce-bg: #ffffff; --tce-fg: #0f172a; --tce-muted: #64748b; --tce-border: rgba(15,23,42,.14); --tce-surface: #f1f5f9; --tce-accent: #c15f3c; --tce-focus: #2563eb; }
@@ -2220,8 +2223,17 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
     zipBox.addEventListener('change', () => savePref('projectZip', zipBox.checked));
     const zipRow = el('label', { className: 'tce-zip-row' });
     zipRow.append(zipBox, el('span', { textContent: 'Download as one ZIP' }));
+    // Destination format, shared with the panel's Format pref (#25).
+    const fmtSelect = el('select', { className: 'tce-filter tce-fmt' }, { 'aria-label': 'Export format' });
+    for (const { value, label: text } of FORMATS) {
+      fmtSelect.appendChild(el('option', { value, textContent: text, selected: value === prefs.format }));
+    }
+    fmtSelect.value = prefs.format;
+    fmtSelect.addEventListener('change', () => savePref('format', fmtSelect.value));
+    const fmtRow = el('label', { className: 'tce-zip-row' });
+    fmtRow.append(el('span', { textContent: 'Format' }), fmtSelect);
     const actions = el('div', { className: 'tce-bar' });
-    actions.append(exportBtn, cancelBtn, zipRow);
+    actions.append(exportBtn, cancelBtn, fmtRow, zipRow);
 
     function sync() {
       const visible = new Set(shown);
@@ -2243,7 +2255,7 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
       if (!selected.size) return;
       const picks = chats.filter((_, i) => selected.has(i));
       close(true);
-      void startProjectExport(undefined, { chats: picks, projectId, label });
+      void startProjectExport(fmtSelect.value || prefs.format, { chats: picks, projectId, label });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
