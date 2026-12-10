@@ -1142,7 +1142,19 @@
     return `${header}${body}`;
   }
 
-  function buildJson(thread, meta, data) {
+  // Drops every *url / *_url key (preview, thumbnail, signed download URLs)
+  // from attachment objects, so a ZIP never stores them (#24).
+  function stripUrls(value) {
+    if (Array.isArray(value)) return value.map(stripUrls);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value)
+      .filter(([k]) => !/url$/i.test(k))
+      .map(([k, v]) => [k, stripUrls(v)]));
+  }
+
+  // archive: the file goes into a ZIP, so attachment URLs are left out.
+  function buildJson(thread, meta, data, { archive = false } = {}) {
+    const clean = archive ? stripUrls : (v) => v;
     return JSON.stringify({
       exporter: { name: 'claude-ai-chat-exporter', version: VERSION },
       exported_at: new Date().toISOString(),
@@ -1157,8 +1169,8 @@
         sender: m.sender,
         created_at: m.created_at,
         content: m.content,
-        attachments: m.attachments ?? [],
-        files: m.files_v2 ?? [],
+        attachments: clean(m.attachments ?? []),
+        files: clean(m.files_v2 ?? []),
       })),
     }, null, 2);
   }
@@ -2168,8 +2180,8 @@ ${rows}
 
   // ---------- main ----------
 
-  function renderExport(thread, meta, data, format) {
-    if (format === 'json') return { content: buildJson(thread, meta, data), ext: 'json', mime: 'application/json' };
+  function renderExport(thread, meta, data, format, { archive = false } = {}) {
+    if (format === 'json') return { content: buildJson(thread, meta, data, { archive }), ext: 'json', mime: 'application/json' };
     if (format === 'html') return { content: buildHtml(thread, meta), ext: 'html', mime: 'text/html' };
     return { content: buildMarkdown(thread, meta), ext: 'md', mime: 'text/markdown' };
   }
@@ -2225,7 +2237,7 @@ ${rows}
         const title = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
           ? data.name.trim() : (chat.name || 'Claude conversation');
         const meta = { title, url: `https://claude.ai/chat/${chat.id}` };
-        const { content, ext, mime } = renderExport(thread, meta, data, format);
+        const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
         const base = `${sanitizeFilename(title)}_${chat.id.slice(0, 8)}`;
         if (zip) {
@@ -2345,7 +2357,8 @@ ${rows}
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
       };
-      const { content, ext, mime } = renderExport(thread, meta, data, format);
+      const archive = prefs.zipArchive && !prefs.copyInsteadOfDownload;
+      const { content, ext, mime } = renderExport(thread, meta, data, format, { archive });
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
 
       if (prefs.copyInsteadOfDownload) {
