@@ -1218,8 +1218,9 @@
   const REDACT_PATTERNS = [
     ['redactEmails', 'emails', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g],
     ['redactUrls', 'URLs', /\b(?:https?:\/\/|www\.)[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]/g],
-    // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567.
-    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
+    // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567,
+    // 1-800-555-0199.
+    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?|1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
   ];
 
   // One entry per line: /pattern/flags is a regular expression, anything else
