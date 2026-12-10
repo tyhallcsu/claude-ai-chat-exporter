@@ -38,6 +38,11 @@
     showUsageInPanel: true,  // usage section in the options panel
     sendUsageToTracker: false, // opt-in: POST redacted usage to the local Mac tracker
     trackerToken: '',        // X-Tracker-Token pasted from the tracker's Settings
+    redactEmails: false,     // redaction (#22): replace matches with "[redacted]"
+    redactPhones: false,
+    redactUrls: false,
+    redactCustom: '',        // one word or /regex/flags per line
+    jsonOmit: [],            // JSON fields left out (#22); empty = raw output
   };
 
   const SELECTORS = {
@@ -1154,6 +1159,7 @@
       `- **Exporter:** Claude AI Chat Exporter v${VERSION}`,
       meta.url ? `- **Source:** ${meta.url}` : null,
       meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
+      meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
       '',
       '---',
       '',
@@ -1182,9 +1188,10 @@
   }
 
   // archive: the file goes into a ZIP, so attachment URLs are left out.
-  function buildJson(thread, meta, data, { archive = false } = {}) {
+  // omit: JSON_FIELDS keys to leave out (#22); empty keeps the raw output.
+  function buildJson(thread, meta, data, { archive = false, omit = [] } = {}) {
     const clean = archive ? stripUrls : (v) => v;
-    return JSON.stringify({
+    return JSON.stringify(filterJson({
       exporter: { name: 'claude-ai-chat-exporter', version: VERSION },
       exported_at: new Date().toISOString(),
       source_url: meta.url,
@@ -1192,6 +1199,7 @@
       conversation_id: data?.uuid ?? null,
       model: data?.model ?? null,
       ...(meta.selection ? { selection: meta.selection } : {}),
+      ...(meta.redaction ? { redaction: meta.redaction } : {}),
       messages: thread.map((m) => (m.omitted ? { omitted: true, count: m.count, from: m.from, to: m.to } : {
         ...(m.position ? { position: m.position } : {}),
         uuid: m.uuid,
@@ -1201,7 +1209,135 @@
         attachments: clean(m.attachments ?? []),
         files: clean(m.files_v2 ?? []),
       })),
-    }, null, 2);
+    }, omit), null, 2);
+  }
+
+  // ---------- redaction and JSON field filter (#22) ----------
+
+  const REDACTED = '[redacted]';
+  const REDACT_PATTERNS = [
+    ['redactEmails', 'emails', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g],
+    ['redactUrls', 'URLs', /\b(?:https?:\/\/|www\.)[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]/g],
+    // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567.
+    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
+  ];
+
+  // One entry per line: /pattern/flags is a regular expression, anything else
+  // a literal word or phrase matched in any case. Bad patterns are reported.
+  function parseCustomRedactions(text) {
+    const patterns = [];
+    const invalid = [];
+    for (const line of String(text ?? '').split(/\r?\n/)) {
+      const entry = line.trim();
+      if (!entry) continue;
+      const m = entry.match(/^\/(.+)\/([a-z]*)$/);
+      try {
+        if (m) {
+          patterns.push(new RegExp(m[1], `${m[2].replace(/[gy]/g, '')}g`));
+        } else {
+          const esc = entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const pre = /^\w/.test(entry) ? '(?<!\\w)' : '';
+          const post = /\w$/.test(entry) ? '(?!\\w)' : '';
+          patterns.push(new RegExp(`${pre}${esc}${post}`, 'gi'));
+        }
+      } catch {
+        invalid.push(entry);
+      }
+    }
+    return { patterns, invalid };
+  }
+
+  function redactionRules(p = prefs) {
+    const builtIn = REDACT_PATTERNS.filter(([key]) => p[key]);
+    const custom = parseCustomRedactions(p.redactCustom);
+    return {
+      patterns: [...builtIn.map(([, , re]) => re), ...custom.patterns],
+      labels: [...builtIn.map(([, label]) => label), ...(custom.patterns.length ? [`custom (${custom.patterns.length})`] : [])],
+      invalid: custom.invalid,
+    };
+  }
+
+  function redactText(s, rules) {
+    let out = String(s);
+    for (const re of rules.patterns) {
+      re.lastIndex = 0;
+      out = out.replace(re, (m) => (m ? REDACTED : m));
+    }
+    return out;
+  }
+
+  // Ids, dates and structural fields are not conversation text; a phone or
+  // custom pattern must not turn a uuid or a timestamp into "[redacted]".
+  const REDACT_SKIP_KEY = /^(uuid|id|type|sender|version)$|_(uuid|id|at)$|timestamp$/;
+
+  // Redacts every string value (JSON-safe: keys and non-strings untouched).
+  function redactValue(v, rules, key = '') {
+    if (typeof v === 'string') return REDACT_SKIP_KEY.test(key) ? v : redactText(v, rules);
+    if (Array.isArray(v)) return v.map((x) => redactValue(x, rules));
+    if (!v || typeof v !== 'object') return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactValue(x, rules, k)]));
+  }
+
+  // Redacts the thread (text, thinking, tool input/output, attachment names
+  // and text) and the title/URL once, before any format is rendered, so
+  // Markdown, HTML, JSON and ZIP entries all carry the same redacted text.
+  // With redaction off the inputs come back unchanged.
+  function prepareExport(thread, meta, rules = redactionRules()) {
+    if (!rules.patterns.length) return { thread, meta };
+    return {
+      thread: thread.map((m) => redactValue(m, rules)),
+      meta: {
+        ...meta,
+        title: meta.title == null ? meta.title : redactText(meta.title, rules),
+        url: meta.url ? redactText(meta.url, rules) : meta.url,
+        redaction: rules.labels,
+      },
+    };
+  }
+
+  // Optional JSON fields. Nothing is omitted by default, which keeps the raw
+  // JSON byte-identical to earlier versions (the archival mode).
+  const JSON_FIELDS = [
+    ['ids', 'IDs (conversation, message, tool)'],
+    ['timestamps', 'Timestamps'],
+    ['model', 'Model'],
+    ['source', 'Source URL'],
+    ['attachments', 'Attachments and files'],
+    ['thinking', 'Thinking blocks'],
+    ['tools', 'Tool use / results'],
+  ];
+  const ID_KEY = /^(uuid|id)$|_(uuid|id)$/;
+  const TIME_KEY = /_at$|timestamp$/;
+
+  function dropKeys(v, re) {
+    if (Array.isArray(v)) return v.map((x) => dropKeys(x, re));
+    if (!v || typeof v !== 'object') return v;
+    return Object.fromEntries(Object.entries(v).filter(([k]) => !re.test(k)).map(([k, x]) => [k, dropKeys(x, re)]));
+  }
+
+  function filterJson(doc, omit) {
+    const off = new Set((omit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k)));
+    if (!off.size) return doc;
+    const out = { ...doc };
+    if (off.has('ids')) delete out.conversation_id;
+    if (off.has('timestamps')) delete out.exported_at;
+    if (off.has('model')) delete out.model;
+    if (off.has('source')) delete out.source_url;
+    out.messages = doc.messages.map((m) => {
+      if (m.omitted) return m;
+      let msg = { ...m };
+      if (Array.isArray(msg.content)) {
+        msg.content = msg.content.filter((b) => !(off.has('thinking') && b?.type === 'thinking') &&
+          !(off.has('tools') && (b?.type === 'tool_use' || b?.type === 'tool_result')));
+      }
+      if (off.has('attachments')) { delete msg.attachments; delete msg.files; }
+      if (off.has('ids')) msg = dropKeys(msg, ID_KEY);
+      if (off.has('timestamps')) msg = dropKeys(msg, TIME_KEY);
+      return msg;
+    });
+    // The file says it was filtered, so nobody mistakes it for a raw export.
+    out.json_fields = { omitted: JSON_FIELDS.map(([k]) => k).filter((k) => off.has(k)) };
+    return out;
   }
 
   // Minimal md→html: fenced code + paragraphs. Code blocks become placeholder
@@ -1255,7 +1391,7 @@
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -1921,6 +2057,11 @@ ${rows}
     const selectBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Select messages to export…' },
       { 'aria-haspopup': 'dialog', 'aria-controls': IDS.select });
     selectBtn.addEventListener('click', () => { close(false); void openSelectDialog(); });
+    const previewBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Preview…' },
+      { 'aria-haspopup': 'dialog', 'aria-controls': PREVIEW_ID });
+    previewBtn.addEventListener('click', () => { close(false); void openPreviewDialog(); });
+    // Redaction and JSON filtering apply to every export, so say when they're on.
+    const modeLine = el('div', { className: 'tce-sub tce-mode', textContent: exportModeText(), hidden: !exportModeText() });
     const batchBtn = el('button', { type: 'button', className: 'tce-btn tce-select-open', textContent: 'Batch export…' },
       { 'aria-haspopup': 'dialog', 'aria-controls': BATCH_ID });
     batchBtn.addEventListener('click', () => { close(false); void openBatchDialog(); });
@@ -1934,7 +2075,7 @@ ${rows}
         toggleRow(['projectZip', 'Download as one ZIP']));
     }
 
-    panel.append(head, fmtLabel, seg, selectBtn, batchBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
+    panel.append(head, fmtLabel, seg, previewBtn, modeLine, selectBtn, batchBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
 
     const onKey = (e) => {
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
@@ -2088,7 +2229,10 @@ ${rows}
   const BATCH_ID = 'tyhallcsu-claude-exporter-batch';
   const BATCH_STYLE_ID = 'tyhallcsu-claude-exporter-batch-style';
   const B = `#${BATCH_ID}`;
-  const BATCH_CSS = `
+  const PREVIEW_ID = 'tyhallcsu-claude-exporter-preview';
+  const P = `#${PREVIEW_ID}`;
+  // Shared by the batch and preview dialogs; the selector is our own constant.
+  const dialogCss = (B) => `
 ${B} {
   --tce-bg: #0f172a; --tce-fg: #e2e8f0; --tce-muted: #94a3b8; --tce-border: rgba(148,163,184,.22);
   --tce-surface: #1e293b; --tce-accent: #d97757; --tce-accent-fg: #fff; --tce-focus: #60a5fa;
@@ -2120,6 +2264,17 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
 @media (prefers-color-scheme: light) {
   ${B} { --tce-bg: #ffffff; --tce-fg: #0f172a; --tce-muted: #64748b; --tce-border: rgba(15,23,42,.14); --tce-surface: #f1f5f9; --tce-accent: #c15f3c; --tce-focus: #2563eb; }
 }
+`;
+  const BATCH_CSS = dialogCss(B) + dialogCss(P) + `
+${P} { width: 560px; }
+${P} .tce-info { font-weight: 600; }
+${P} .tce-preview { width: 100%; min-height: 180px; flex: 1; resize: vertical; padding: 8px; font: 11.5px/1.45 ui-monospace, Menlo, monospace; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 8px; white-space: pre; }
+${P} fieldset { margin: 0; padding: 6px 8px 8px; border: 1px solid var(--tce-border); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+${P} fieldset[hidden] { display: none; }
+${P} legend { padding: 0 4px; color: var(--tce-muted); font-size: 12px; }
+${P} .tce-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+${P} .tce-custom { width: 100%; min-height: 38px; padding: 5px 8px; font: 12px/1.4 ui-monospace, Menlo, monospace; color: inherit; background: transparent; border: 1px solid var(--tce-border); border-radius: 6px; resize: vertical; }
+${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 `;
 
   function ensureBatchStyles() {
@@ -2278,6 +2433,151 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
     return dlg;
   }
 
+  // ---------- export preview (#22) ----------
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  // '' when every export is raw; otherwise which redaction / JSON filter is on.
+  function exportModeText(p = prefs) {
+    const rules = redactionRules(p);
+    const omit = (p.jsonOmit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k));
+    return [
+      rules.labels.length ? `Redacting ${rules.labels.join(', ')}` : '',
+      omit.length ? `JSON omits ${omit.join(', ')}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+
+  // Loads the active thread (same routes as Export), then shows the export
+  // in the chosen format, read-only, with redaction and JSON field controls.
+  // Nothing leaves the page; Download / Copy run the normal export.
+  async function openPreviewDialog() {
+    if (document.getElementById(PREVIEW_ID)) { ui.closePreview?.(true); return; }
+    if (STATE.isExporting) { notify('An export is already running.'); return; }
+    STATE.isExporting = true;
+    setExportingUI(true);
+    const statusDiv = createStatus();
+    let loaded;
+    try {
+      loaded = await loadThread(statusDiv);
+      statusDiv.remove();
+    } catch (error) {
+      setStatusState(statusDiv, 'error');
+      statusDiv.textContent = `Preview failed: ${error.message}`;
+      notify(`Preview failed: ${error.message}`);
+      setTimeout(() => statusDiv.remove(), 3500);
+      return;
+    } finally {
+      STATE.isExporting = false;
+      setExportingUI(false);
+    }
+    buildPreviewDialog(loaded);
+  }
+
+  function buildPreviewDialog({ data, thread, url, title: chatTitle, source }) {
+    ensureBatchStyles();
+    const dlg = el('div', { id: PREVIEW_ID }, {
+      role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': `${PREVIEW_ID}-title`,
+    });
+    const title = el('h2', { className: 'tce-title', id: `${PREVIEW_ID}-title`, textContent: 'Export preview' });
+    const info = el('div', { className: 'tce-info', id: `${PREVIEW_ID}-info` }, { role: 'status', 'aria-live': 'polite' });
+    const mode = el('div', { className: 'tce-count', id: `${PREVIEW_ID}-mode` });
+
+    const fmtSelect = el('select', { className: 'tce-filter tce-fmt' }, { 'aria-label': 'Export format' });
+    for (const { value, label: text } of FORMATS) {
+      fmtSelect.appendChild(el('option', { value, textContent: text, selected: value === prefs.format }));
+    }
+    fmtSelect.value = prefs.format;
+    fmtSelect.addEventListener('change', () => { savePref('format', fmtSelect.value); render(); });
+    const fmtRow = el('label', { className: 'tce-zip-row' });
+    fmtRow.append(el('span', { textContent: 'Format' }), fmtSelect);
+
+    const text = el('textarea', { className: 'tce-preview', readOnly: true, rows: 14, spellcheck: false },
+      { 'aria-label': 'Export preview (read-only)', 'aria-describedby': `${PREVIEW_ID}-info ${PREVIEW_ID}-mode` });
+
+    const check = (label, on, onChange) => {
+      const row = el('label', { className: 'tce-check' });
+      const cb = el('input', { type: 'checkbox', checked: !!on });
+      cb.addEventListener('change', () => { onChange(cb.checked); render(); });
+      row.append(cb, el('span', { textContent: label }));
+      return row;
+    };
+
+    const redact = el('fieldset');
+    redact.append(el('legend', { textContent: 'Redact (replaced with [redacted])' }),
+      ...REDACT_PATTERNS.map(([key, label]) => check(label[0].toUpperCase() + label.slice(1), prefs[key], (v) => savePref(key, v))));
+    const custom = el('textarea', { className: 'tce-custom', value: prefs.redactCustom || '', rows: 2, spellcheck: false,
+      placeholder: 'Custom words, or /regex/flags, one per line' }, { 'aria-label': 'Custom words or regular expressions to redact, one per line' });
+    custom.addEventListener('input', () => { savePref('redactCustom', String(custom.value ?? '')); render(); });
+    redact.append(custom);
+
+    const fields = el('fieldset');
+    fields.append(el('legend', { textContent: 'JSON fields to include' }),
+      ...JSON_FIELDS.map(([key, label]) => check(label, !(prefs.jsonOmit ?? []).includes(key), (on) => {
+        const rest = (prefs.jsonOmit ?? []).filter((k) => k !== key);
+        savePref('jsonOmit', on ? rest : [...rest, key]);
+      })));
+
+    const note = el('div', { className: 'tce-count',
+      textContent: 'Automatic redaction can miss things. Check the preview before you share it.' });
+    const downloadBtn = el('button', { type: 'button', className: 'tce-btn tce-primary', textContent: 'Download' });
+    const copyBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Copy' });
+    const closeBtn = el('button', { type: 'button', className: 'tce-btn', textContent: 'Close' });
+    const actions = el('div', { className: 'tce-bar' });
+    actions.append(downloadBtn, copyBtn, closeBtn, fmtRow);
+
+    // Same steps as startExport, so the preview is the file (bar the export time).
+    function render() {
+      const format = fmtSelect.value || prefs.format;
+      const rules = redactionRules();
+      const prepared = prepareExport(thread, { title: chatTitle, url }, rules);
+      const { content } = renderExport(prepared.thread, prepared.meta, data, format);
+      text.value = content;
+      const name = FORMATS.find((f) => f.value === format)?.label ?? format;
+      const n = thread.length;
+      info.textContent = `${name} · ${n} message${n === 1 ? '' : 's'} · ${formatBytes(utf8(content).length)}` +
+        (source ? ` · source: ${source}` : '');
+      const omit = (prefs.jsonOmit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k));
+      mode.textContent = [
+        rules.labels.length ? `Redaction: ${rules.labels.join(', ')}` : 'Redaction: off',
+        format === 'json' ? (omit.length ? `JSON: filtered, omits ${omit.join(', ')}` : 'JSON: raw, all fields') : '',
+        rules.invalid.length ? `Skipped invalid pattern${rules.invalid.length === 1 ? '' : 's'}: ${rules.invalid.join(', ')}` : '',
+      ].filter(Boolean).join(' · ');
+      mode.setAttribute('data-invalid', String(!!rules.invalid.length));
+      fields.hidden = format !== 'json';
+    }
+
+    const run = (action) => {
+      const format = fmtSelect.value || prefs.format;
+      close(true);
+      void startExport(format, { data, thread, url, title: chatTitle }, { action });
+    };
+    downloadBtn.addEventListener('click', () => run('download'));
+    copyBtn.addEventListener('click', () => run('copy'));
+    closeBtn.addEventListener('click', () => close(true));
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); close(true); }
+    };
+    function close(restoreFocus) {
+      document.removeEventListener('keydown', onKey, true);
+      dlg.remove();
+      ui.closePreview = null;
+      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-gear')?.focus();
+    }
+    document.addEventListener('keydown', onKey, true);
+    ui.closePreview = close;
+
+    dlg.append(title, info, mode, text, redact, fields, note, actions);
+    render();
+    document.body.appendChild(dlg);
+    text.focus();
+    return dlg;
+  }
+
   // ---------- usage UI ----------
 
   function usageRefreshButton() {
@@ -2407,8 +2707,9 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
 
   // ---------- main ----------
 
-  function renderExport(thread, meta, data, format, { archive = false } = {}) {
-    if (format === 'json') return { content: buildJson(thread, meta, data, { archive }), ext: 'json', mime: 'application/json' };
+  // Callers pass the thread and meta through prepareExport first (#22).
+  function renderExport(thread, meta, data, format, { archive = false, omit = prefs.jsonOmit } = {}) {
+    if (format === 'json') return { content: buildJson(thread, meta, data, { archive, omit }), ext: 'json', mime: 'application/json' };
     if (format === 'html') return { content: buildHtml(thread, meta), ext: 'html', mime: 'text/html' };
     return { content: buildMarkdown(thread, meta), ext: 'md', mime: 'text/markdown' };
   }
@@ -2441,6 +2742,8 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
     statusDiv.append(text, cancelBtn);
     setExportingUI(true);
     const format = formatOverride ?? prefs.format;
+    const rules = redactionRules();
+    const redactName = (n) => (n == null || !rules.patterns.length ? n : redactText(n, rules));
     let manifest = null;
 
     try {
@@ -2465,14 +2768,14 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
           text.textContent = `Exporting chat ${i + 1} of ${total}${failed ? ` (${failed} failed)` : ''}...`;
         }
         const data = await fetchProjectChat(chat.id);
-        const thread = buildActiveThread(data);
-        if (!thread.length) throw new Error('No messages were captured.');
-        const title = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
+        const rawThread = buildActiveThread(data);
+        if (!rawThread.length) throw new Error('No messages were captured.');
+        const rawTitle = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
           ? data.name.trim() : (chat.name || 'Claude conversation');
-        const meta = { title, url: `https://claude.ai/chat/${chat.id}` };
+        const { thread, meta } = prepareExport(rawThread, { title: rawTitle, url: `https://claude.ai/chat/${chat.id}` }, rules);
         const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
-        const base = `${sanitizeFilename(title)}_${chat.id.slice(0, 8)}`;
+        const base = `${sanitizeFilename(meta.title)}_${chat.id.slice(0, 8)}`;
         if (zip) {
           const bytes = new TextEncoder().encode(content);
           if (bytes.length > zip.budget.left) throw new Error('Archive size limit reached.');
@@ -2503,17 +2806,19 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
         exported,
         failed,
         cancelled,
+        ...(rules.patterns.length ? { redaction: rules.labels } : {}),
         chats: chats.map((chat, i) => {
           const r = results[i];
-          if (!r) return { uuid: chat.id, name: chat.name, status: 'skipped' };
-          if (!r.ok) return { uuid: chat.id, name: chat.name, status: 'failed', error: r.error };
+          const name = redactName(chat.name);
+          if (!r) return { uuid: chat.id, name, status: 'skipped' };
+          if (!r.ok) return { uuid: chat.id, name, status: 'failed', error: r.error };
           return {
-            uuid: chat.id, name: chat.name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
+            uuid: chat.id, name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
             ...(r.value.attachments ? { attachments: r.value.attachments } : {}),
           };
         }),
       };
-      const label = sanitizeFilename(picked?.label ?? projectLabel(projectId));
+      const label = sanitizeFilename(redactName(picked?.label ?? projectLabel(projectId)));
       if (zip) {
         manifest.archive = 'zip';
         zip.entries.push({ name: zip.unique('manifest.json'), data: JSON.stringify(manifest, null, 2) });
@@ -2559,20 +2864,25 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
 
     // Share routes throw from fetchConversationData on failure, so only
     // chat routes reach the copy-button fallback.
+    let source;
     if (data?.chat_messages?.length) {
       thread = buildActiveThread(data);
+      source = getRouteFromUrl()?.kind === 'share' ? 'shared chat API'
+        : STATE.chatApiStatus ? 'RPC route' : 'conversation API';
     } else {
       statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
       thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
+      source = 'copy-button fallback';
     }
 
     if (!thread.length) throw new Error('No messages were captured.');
-    return { data, thread, url, title: resolveTitle(data) };
+    return { data, thread, url, title: resolveTitle(data), source };
   }
 
-  // picked: { data, thread, selected } from the selection dialog (#23);
-  // without it the whole active thread is fetched and exported.
-  async function startExport(formatOverride, picked = null) {
+  // picked: { data, thread, selected } from the selection dialog (#23) or
+  // the preview (#22); without it the whole active thread is fetched and
+  // exported. action: 'copy' or 'download' overrides the clipboard pref.
+  async function startExport(formatOverride, picked = null, { action = null } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
     STATE.isExporting = true;
     const statusDiv = createStatus();
@@ -2583,25 +2893,25 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
       const { data, thread: fullThread, url, title } = picked ?? await loadThread(statusDiv);
       const selected = picked?.selected ?? null;
       if (selected && !selected.size) throw new Error('No messages selected.');
-      const thread = applySelection(fullThread, selected);
-      const count = thread.filter((m) => !m.omitted).length;
-
-      const meta = {
+      const picks = applySelection(fullThread, selected);
+      const count = picks.filter((m) => !m.omitted).length;
+      const { thread, meta } = prepareExport(picks, {
         title,
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
-      };
-      const archive = prefs.zipArchive && !prefs.copyInsteadOfDownload;
+      });
+      const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
+      const archive = prefs.zipArchive && !copy;
       const { content, ext, mime } = renderExport(thread, meta, data, format, { archive });
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
 
-      if (prefs.copyInsteadOfDownload) {
+      if (copy) {
         const copied = await Promise.resolve(copyToClipboard(content));
         if (!copied) throw new Error('Clipboard write failed');
         setStatusState(statusDiv, 'success');
         statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)`;
         notify(`Copied ${format} to clipboard`);
-      } else if (prefs.zipArchive) {
+      } else if (archive) {
         const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
         downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
         setStatusState(statusDiv, 'success');
@@ -2638,6 +2948,7 @@ ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; 
       GM_registerMenuCommand('Export chat as JSON', () => void startExport('json'));
       GM_registerMenuCommand('Export chat as HTML', () => void startExport('html'));
       GM_registerMenuCommand('Export all chats in this project', () => void startProjectExport());
+      GM_registerMenuCommand('Preview export…', () => void openPreviewDialog());
       GM_registerMenuCommand('Export selected messages…', () => void openSelectDialog());
       GM_registerMenuCommand('Batch export chats…', () => void openBatchDialog());
       GM_registerMenuCommand('Toggle options panel', () => togglePanel());
