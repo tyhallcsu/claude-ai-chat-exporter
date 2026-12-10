@@ -90,6 +90,12 @@
     "version": "2026.09.30.1",
     "live_validation": "passed_in_page"
   },
+  "release_2026_12_10_1": {
+    "version": "2026.12.10.1",
+    "status": "released",
+    "prs": [45, 46, 48, 50, 51],
+    "follow_up": "live-check project chat listing (#50 endpoint unconfirmed) and range export on claude.ai"
+  },
   "dom_fallback_testids": {
     "branch": "fix/dom-fallback-testids",
     "version": "2026.12.04.1",
