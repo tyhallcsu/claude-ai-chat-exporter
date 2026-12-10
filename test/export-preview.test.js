@@ -396,3 +396,67 @@ test('#22 formatBytes', () => {
   assert.equal(api.formatBytes(2048), '2.0 KB');
   assert.equal(api.formatBytes(3 * 1024 * 1024), '3.0 MB');
 });
+
+// ---------- international phones and collision-safe names (follow-ups of #56) ----------
+
+const phoneRules = (api) => api.redactionRules({ redactEmails: false, redactPhones: true, redactUrls: false, redactCustom: '' });
+
+test('phone redaction: international formats are redacted (table)', () => {
+  const { api } = load();
+  const rules = phoneRules(api);
+  const positives = [
+    ['call +44 20 7946 0958 today', 'call [redacted] today'],
+    ['+49 30 901820', '[redacted]'],
+    ['+49 30 901820.', '[redacted].'],
+    ['(+33.1.23.45.67.89)', '([redacted])'],
+    ['+33.1.23.45.67.89', '[redacted]'],
+    ['+81-3-1234-5678', '[redacted]'],
+    ['+442079460958', '[redacted]'],
+    ['+61 (2) 5550 1234', '[redacted]'],
+    ['a: +34 91 555 01 23, b: +1 555-010-0142', 'a: [redacted], b: [redacted]'],
+  ];
+  for (const [input, want] of positives) assert.equal(api.redactText(input, rules), want, input);
+});
+
+test('phone redaction: dates, times, versions, ids and digit runs are kept (table)', () => {
+  const { api } = load();
+  const rules = phoneRules(api);
+  const negatives = [
+    '2030-01-01', '2030-01-01T10:00:00+0200', '2030-01-01T10:00:00+02:00', '10:30:45', 'v2026.12.10.1', '1.2.3.4',
+    '12.34.56.78', '00000000-0000-4000-8000-000000005550', '+5', '+12 34', 'C++ 11 and +1 2 3',
+    '1234567890123456789', '3.14159265358979', '1,234,567', 'x = 123456789012',
+    'build 20261210', 'ver 1.20.300.4000',
+  ];
+  for (const input of negatives) assert.equal(api.redactText(input, rules), input, input);
+  // Long digit runs inside a code block are left alone.
+  const code = '```\nconst id = 123456789012345678;\nlet t = "2030-01-01 10:00:00";\n```';
+  assert.equal(api.redactText(code, rules), code);
+});
+
+test('redacted file names keep the chat id prefix, so colliding redacted titles stay distinct', () => {
+  const { api } = load();
+  const rules = api.redactionRules({ redactEmails: true, redactPhones: true, redactUrls: false, redactCustom: '' });
+  const a = api.redactedFileBase('ada@example.com', 'aaaaaaaa-0000-4000-8000-000000000001', rules);
+  const b = api.redactedFileBase('bob@example.org', 'bbbbbbbb-0000-4000-8000-000000000002', rules);
+  assert.equal(a, '[redacted]_aaaaaaaa');
+  assert.equal(b, '[redacted]_bbbbbbbb');
+  assert.notEqual(a, b);
+  // Phone titles are redacted from the raw text, not the sanitized one.
+  assert.equal(api.redactedFileBase('Call +44 20 7946 0958', 'cccccccc-0', rules), 'Call_[redacted]_cccccccc');
+  // Raw (no redaction) keeps the title; a missing title still gets a name.
+  const off = api.redactionRules({ redactEmails: false, redactPhones: false, redactUrls: false, redactCustom: '' });
+  assert.equal(api.redactedFileBase('Plain title', 'dddddddd-0', off), 'Plain_title_dddddddd');
+  assert.equal(api.redactedFileBase('', 'eeeeeeee-0', rules), 'claude_conversation_eeeeeeee');
+});
+
+test('batch names for two titles that redact identically stay distinct (also case-insensitively)', () => {
+  const { api } = load();
+  const ids = ['aaaaaaaa-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000002'];
+  const chats = ids.map((id, i) => ({ id, name: i ? 'bob@example.org' : 'ada@example.com' }));
+  const rules = api.redactionRules({ redactEmails: true, redactPhones: false, redactUrls: false, redactCustom: '' });
+  const bases = chats.map((c) => api.redactedFileBase(c.name, c.id, rules));
+  assert.equal(new Set(bases.map((b) => b.toLowerCase())).size, 2);
+  const unique = api.uniqueNamer();
+  const same = ['x_1.md', 'X_1.md'].map(unique);
+  assert.notEqual(same[0].toLowerCase(), same[1].toLowerCase());
+});
