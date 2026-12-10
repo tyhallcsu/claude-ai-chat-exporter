@@ -335,10 +335,13 @@ test('prefs: defaults when GM storage is empty or throws', () => {
     format: 'markdown', includeThinking: true, includeToolUse: true, includeAttachments: true,
     includeTimestamps: true, copyInsteadOfDownload: false, zipArchive: false, projectZip: false, showUsageInline: true, showUsageInPanel: true,
     sendUsageToTracker: false, trackerToken: '',
+    redactEmails: false, redactPhones: false, redactUrls: false, redactCustom: '', jsonOmit: [],
   };
-  assert.deepEqual({ ...load().api.prefs }, defaults);
+  // JSON round trip: jsonOmit is an array from the script's own realm.
+  const plain = (p) => JSON.parse(JSON.stringify(p));
+  assert.deepEqual(plain(load().api.prefs), defaults);
   const env = load({ GM_getValue: () => { throw new Error('storage unavailable'); } });
-  assert.deepEqual({ ...env.api.prefs }, defaults);
+  assert.deepEqual(plain(env.api.prefs), defaults);
 });
 
 test('prefs: savePref persists, and still updates memory when GM_setValue throws', () => {

@@ -1,0 +1,66 @@
+# Synthetic branched chat
+
+- **Exported:** 2030-01-08T12:00:00.000Z
+- **Exporter:** Claude AI Chat Exporter v<VERSION>
+- **Source:** https://claude.ai/chat/00000000-0000-4000-8000-000000000001
+
+---
+## Human — Jan 1, 2030, 3:00 AM
+
+First question
+
+**📎 attachment: notes.md**
+
+````
+# Notes
+```js
+let x = 1;
+```
+````
+
+**📎 attachment: diagram.png**
+
+---
+
+## Claude — Jan 1, 2030, 3:01 AM
+
+> **[thinking]**
+>
+> Considering the question.
+> Second line.
+
+**→ tool_use: `calculator`**
+
+```json
+{
+  "expr": "1+1"
+}
+```
+
+**← tool_result**
+
+```
+2
+```
+
+**← tool_result (error)**
+
+```
+boom
+```
+
+Answer: 2
+
+---
+
+## Human — Jan 1, 2030, 3:02 AM
+
+*[image]*
+
+Follow-up
+
+---
+
+## Claude — Jan 1, 2030, 3:03 AM
+
+Final answer
