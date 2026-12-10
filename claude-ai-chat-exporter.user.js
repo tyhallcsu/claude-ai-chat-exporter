@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude AI Chat Exporter
 // @namespace    https://github.com/tyhallcsu/claude-ai-chat-exporter
-// @version      2026.12.04.1
+// @version      2026.12.10.1
 // @description  Export Claude AI conversations to Markdown, JSON, or HTML. API-first with DOM fallback; supports thinking blocks, tool use, attachments, and branched threads.
 // @author       sharmanhall
 // @homepageURL  https://github.com/tyhallcsu/claude-ai-chat-exporter
@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2026.12.04.1';
+  const VERSION = '2026.12.10.1';
 
   const DEFAULTS = {
     format: 'markdown',      // 'markdown' | 'json' | 'html'

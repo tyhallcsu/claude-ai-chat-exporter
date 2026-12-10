@@ -6,6 +6,8 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+## [2026.12.10.1] - 2026-12-10
+
 ### Added
 - Usage bar shows every organization on the account (active org first, compact rows under an org-name header); the org list is cached for the page session.
 - Usage rows with an unknown percent show "—" instead of 0%. `utilization` values in `limits[]` given as 0-1 fractions are read as percentages; the legacy `five_hour`/`seven_day` buckets stay 0-100. If the active org's usage can't be read, no other org's usage is shown in its place.

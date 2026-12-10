@@ -1,10 +1,10 @@
-# Handoff — claude-ai-chat-exporter (updated 2026-12-04)
+# Handoff — claude-ai-chat-exporter (updated 2026-12-10)
 
 Machine-readable state: [`progress.json`](progress.json). History: [`CHANGELOG.md`](CHANGELOG.md), [Releases](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases).
 Worker findings, the Node harness and its fixture: [`docs/notes/`](docs/notes/).
 
 ## Resume point
-Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.04.1** (DOM fallback for scheduled-task chats, #42), published to Greasy Fork 2026-12-04.
+Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.10.1** (range export #23, project bulk export #39, multi-org usage bar, RPC route for scheduled-task chats, opt-in tracker bridge; PRs #45 #46 #48 #50 #51), released 2026-12-10; Greasy Fork auto-syncs from raw `main`.
 
 - Repo path: `~/Documents/GitHub/claude-ai-chat-exporter` (a normal clone, not a worktree). Remote `tyhallcsu/claude-ai-chat-exporter` (public).
 - Branch: `main`. This checkpoint was made on `chore/checkpoint-2026-09-29` and squash-merged (PR #35).
