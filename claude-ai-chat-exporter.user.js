@@ -1639,7 +1639,7 @@ ${rows}
     buildSelectDialog(loaded);
   }
 
-  function buildSelectDialog({ data, thread }) {
+  function buildSelectDialog({ data, thread, url, title: chatTitle }) {
     ensureStyles();
     const total = thread.length;
     const selected = new Set(thread.map((_, i) => i));
@@ -1710,7 +1710,7 @@ ${rows}
       if (!selected.size) return;
       const picks = new Set(selected);
       close(true);
-      void startExport(undefined, { data, thread, selected: picks });
+      void startExport(undefined, { data, thread, url, title: chatTitle, selected: picks });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
@@ -1863,9 +1863,13 @@ ${rows}
   // ---------- main ----------
 
   // Fetches the conversation and resolves the active thread (API, RPC, then
-  // the copy-button fallback). Shared by full and selected exports.
+  // the copy-button fallback). Shared by full and selected exports. The URL
+  // is captured before any await and the title right after loading, so an
+  // export from the non-modal selection dialog keeps describing the chat that
+  // was loaded even if claude.ai navigates elsewhere meanwhile.
   async function loadThread(statusDiv) {
     if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
+    const url = window.location.href;
     statusDiv.textContent = 'Fetching conversation...';
     STATE.chatApiStatus = null;
     STATE.rpcFailures = [];
@@ -1882,7 +1886,7 @@ ${rows}
     }
 
     if (!thread.length) throw new Error('No messages were captured.');
-    return { data, thread };
+    return { data, thread, url, title: resolveTitle(data) };
   }
 
   // picked: { data, thread, selected } from the selection dialog (#23);
@@ -1895,15 +1899,15 @@ ${rows}
     const format = formatOverride ?? prefs.format;
 
     try {
-      const { data, thread: fullThread } = picked ?? await loadThread(statusDiv);
+      const { data, thread: fullThread, url, title } = picked ?? await loadThread(statusDiv);
       const selected = picked?.selected ?? null;
       if (selected && !selected.size) throw new Error('No messages selected.');
       const thread = applySelection(fullThread, selected);
       const count = thread.filter((m) => !m.omitted).length;
 
       const meta = {
-        title: resolveTitle(data),
-        url: window.location.href,
+        title,
+        url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
       };
       const base = sanitizeFilename(meta.title);
