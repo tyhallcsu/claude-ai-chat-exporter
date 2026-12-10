@@ -1219,8 +1219,13 @@
     ['redactEmails', 'emails', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g],
     ['redactUrls', 'URLs', /\b(?:https?:\/\/|www\.)[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]/g],
     // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567,
-    // 1-800-555-0199, 18005550199.
-    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?|1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
+    // 1-800-555-0199, 18005550199. International: a "+" country code followed
+    // by 6-12 digits in 2-5 groups (+44 20 7946 0958, +49 30 901820,
+    // +33.1.23.45.67.89). Requiring the "+" keeps dates, times, versions and
+    // bare digit runs out; the lookarounds keep it out of longer tokens.
+    ['redactPhones', 'phone numbers', new RegExp(
+      '(?<![\\w+-])(?:\\+\\d{1,3}[ .-]?|1[ .-]?)?(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}(?![\\w-])' +
+      '|(?<![\\w+-])\\+(?=(?:[ .()-]*\\d){8,15}(?![ .()-]*\\d))[1-9]\\d{0,2}(?:[ .-]?(?:\\(\\d{1,5}\\)|\\d{1,5})){1,5}(?![\\w-])', 'g')],
   ];
 
   // One entry per line: /pattern/flags is a regular expression, anything else
@@ -1256,6 +1261,14 @@
       labels: [...builtIn.map(([, label]) => label), ...(custom.patterns.length ? [`custom (${custom.patterns.length})`] : [])],
       invalid: custom.invalid,
     };
+  }
+
+  // Batch/ZIP file base: redact the unredacted title (before sanitizing, so
+  // "+44 20 7946 0958" still matches), sanitize, then always append the chat
+  // id prefix so chats whose titles redact to the same text can't collide.
+  function redactedFileBase(rawTitle, chatId, rules) {
+    const title = rawTitle == null || !rules.patterns.length ? rawTitle : redactText(rawTitle, rules);
+    return `${sanitizeFilename(title)}_${String(chatId ?? '').slice(0, 8) || 'chat'}`;
   }
 
   function redactText(s, rules) {
@@ -2764,6 +2777,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const total = chats.length;
       let failed = 0;
       // One ZIP (#24): files are collected here and downloaded once at the end.
+      const names = uniqueNamer();
       const zip = prefs.projectZip ? { entries: [], unique: uniqueNamer(), budget: { left: ZIP_MAX_BYTES } } : null;
 
       const { results, cancelled } = await runBatch(chats, async (chat, i) => {
@@ -2778,7 +2792,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         const { thread, meta } = prepareExport(rawThread, { title: rawTitle, url: `https://claude.ai/chat/${chat.id}` }, rules);
         const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
-        const base = `${sanitizeFilename(meta.title)}_${chat.id.slice(0, 8)}`;
+        const base = redactedFileBase(rawTitle, chat.id, rules);
         if (zip) {
           const bytes = new TextEncoder().encode(content);
           if (bytes.length > zip.budget.left) throw new Error('Archive size limit reached.');
@@ -2789,7 +2803,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           zip.entries.push(...atts.files);
           return { filename, messages: thread.length, attachments: atts.manifest };
         }
-        const filename = `${base}_${stamp}.${ext}`;
+        const filename = names(`${base}_${stamp}.${ext}`);
         downloadFile(content, filename, mime);
         return { filename, messages: thread.length };
       }, {

@@ -15,6 +15,11 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - The batch dialog has the same **Download as one ZIP** option as project export (#24, shared preference): the picked chats, their attachment text and `manifest.json` land in one `claude_chats_<date>.zip`.
 - Export preview with redaction and JSON field filtering (#22). **⚙ → Preview…** (or the **Preview export…** menu command) loads the chat and shows the export in the current format in a read-only text area, with the format, message count, size and source (conversation API, RPC route, shared-chat API or copy-button fallback); **Download** and **Copy** export exactly what is shown without fetching again. Redaction (off by default) replaces emails, North American phone numbers, URLs and a custom list of words or `/regex/flags` with `[redacted]`; invalid patterns are skipped and named. JSON field checkboxes leave out ids, timestamps, model, source URL, attachments, thinking or tool use. Both are saved preferences and run in one step before rendering, so Markdown, HTML, JSON, single-chat ZIPs (export file, attachment text, manifest) and project/batch exports (files, file names, manifest) all get the same result. Redacted files carry a `Redacted:` line or a `redaction` list, filtered JSON a `json_fields.omitted` list, and the options panel says when either is on. Ids, timestamps and sender fields are never redacted. Native controls; Escape closes the dialog. With the defaults, Markdown and JSON are byte-identical to before (golden-file tests).
 
+- Phone redaction also catches international numbers (E.164 and spaced, dotted or dashed groups, such as `+44 20 7946 0958` or `+49 30 901820`). A leading `+` and 8-15 digits are required, so dates, times, version numbers, ids and long digit runs in code blocks are left alone. Table-driven tests cover both sides.
+
+### Fixed
+- Batch and project export file names are built from the unredacted title, redacted, then sanitized, and always end with the chat id prefix; a per-run unique-name pass covers any remaining clash. Two chats whose titles redact to the same text no longer share a file name.
+
 ### Changed
 - Project and recent-chat lists share one reader (pagination, dedupe, 401/403 handling). Chat list entries keep `updated_at` for display. The project export manifest adds `"source": "project"`.
 
