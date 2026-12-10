@@ -6,6 +6,12 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+### Added
+- Batch export of picked chats (#25). "Batch export…" in the options panel (or the userscript menu) lists your recent chats, or the open project's chats on a `/project/<id>` page, with checkboxes, a title filter, Select all / Select none (on the shown chats) and a live "N of M chats selected" count. Export selected runs the checked chats through the project-export batch runner (one file per chat, progress, Cancel, HTTP 429 backoff, per-chat errors) and downloads a JSON manifest with `"source": "selection"`. The recent-chat list uses read-only GETs of `chat_conversations_v2` (limit/offset pages), falling back to `chat_conversations`; both shapes are unconfirmed. Native controls; Escape closes the dialog and returns focus to the ⚙ button.
+
+### Changed
+- Project and recent-chat lists share one reader (pagination, dedupe, 401/403 handling). Chat list entries keep `updated_at` for display. The project export manifest adds `"source": "project"`.
+
 ## [2026.12.10.1] - 2026-12-10
 
 ### Added

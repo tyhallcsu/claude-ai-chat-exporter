@@ -20,6 +20,7 @@ const EXPORTS = [
   'parseRpcMethods', 'rankRpcMethods', 'isReadOnlyRpcMethod', 'discoverRpcMethods', 'fetchChatViaRpc',
   'normalizeRpcConversation', 'normalizeRpcBlock', 'STATE',
   'getProjectIdFromUrl', 'projectChatEntries', 'listProjectChats', 'fetchProjectChat', 'runBatch', 'startProjectExport',
+  'listRecentChats', 'listBatchChats', 'filterChats', 'openBatchDialog', 'buildBatchDialog',
   'normalizeUsage', 'usageLevel', 'buildBridgePayload', 'bridgeThrottleOk', 'hashOrgId', 'sendUsageToTracker', 'BRIDGE', 'formatReset', 'fetchUsage', 'fetchAllUsage', 'listOrganizations', 'refreshUsage', 'renderUsage', 'USAGE',
 ];
 
