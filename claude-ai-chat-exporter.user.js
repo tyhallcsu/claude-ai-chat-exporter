@@ -1219,8 +1219,8 @@
     ['redactEmails', 'emails', /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g],
     ['redactUrls', 'URLs', /\b(?:https?:\/\/|www\.)[^\s<>"'`]*[^\s<>"'`.,;:!?)\]]/g],
     // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567,
-    // 1-800-555-0199.
-    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?|1[ .-])?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
+    // 1-800-555-0199, 18005550199.
+    ['redactPhones', 'phone numbers', /(?<![\w+-])(?:\+\d{1,3}[ .-]?|1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?![\w-])/g],
   ];
 
   // One entry per line: /pattern/flags is a regular expression, anything else
@@ -1269,14 +1269,16 @@
 
   // Ids, dates and structural fields are not conversation text; a phone or
   // custom pattern must not turn a uuid or a timestamp into "[redacted]".
+  // Tool input is arbitrary user data (a calendar_id can be an email), so
+  // nothing under an "input" key is skipped.
   const REDACT_SKIP_KEY = /^(uuid|id|type|sender|version)$|_(uuid|id|at)$|timestamp$/;
 
   // Redacts every string value (JSON-safe: keys and non-strings untouched).
-  function redactValue(v, rules, key = '') {
-    if (typeof v === 'string') return REDACT_SKIP_KEY.test(key) ? v : redactText(v, rules);
-    if (Array.isArray(v)) return v.map((x) => redactValue(x, rules));
+  function redactValue(v, rules, key = '', free = false) {
+    if (typeof v === 'string') return !free && REDACT_SKIP_KEY.test(key) ? v : redactText(v, rules);
+    if (Array.isArray(v)) return v.map((x) => redactValue(x, rules, '', free));
     if (!v || typeof v !== 'object') return v;
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactValue(x, rules, k)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redactValue(x, rules, k, free || k === 'input')]));
   }
 
   // Redacts the thread (text, thinking, tool input/output, attachment names
