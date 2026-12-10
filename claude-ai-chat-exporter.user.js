@@ -1221,14 +1221,15 @@
     // North American style: 555-123-4567, (555) 123 4567, +1 555.123.4567,
     // 1-800-555-0199, 18005550199. International: a "+" country code followed
     // by 6-12 digits in 2-5 groups (+44 20 7946 0958, +49 30 901820,
-    // +33.1.23.45.67.89, (+44) 20 7946 0958, +44 20 - 7946 0958). Groups may
+    // +33.1.23.45.67.89, (+44) 20 7946 0958, +44 20 - 7946 0958). An optional "(0)" trunk
+    // prefix (+33 (0)1 23 45 67 89) is not counted as a group. Groups may
     // be split by any run of separators. The 8-15 digit count is checked
     // behind the end of the match, so digits after the number ("0958. 2026")
     // just end it early. Requiring the "+" keeps dates, times, versions and
     // bare digit runs out; the lookarounds keep it out of longer tokens.
     ['redactPhones', 'phone numbers', new RegExp(
       '(?<![\\w+-])(?:\\+\\d{1,3}[ .-]?|1[ .-]?)?(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}(?![\\w-])' +
-      '|(?<![\\w+-])(?:\\(\\+[1-9]\\d{0,2}\\)|\\+[1-9]\\d{0,2})(?:[ .-]*(?:\\(\\d{1,5}\\)|\\d{1,5})){1,5}' +
+      '|(?<![\\w+-])(?:\\(\\+[1-9]\\d{0,2}\\)|\\+[1-9]\\d{0,2})(?:[ .-]*\\(0\\))?(?:[ .-]*(?:\\(\\d{1,5}\\)|\\d{1,5})){1,5}' +
       '(?<=\\+(?:[ .()-]*\\d){8,15})(?![\\w-])', 'g')],
   ];
 
