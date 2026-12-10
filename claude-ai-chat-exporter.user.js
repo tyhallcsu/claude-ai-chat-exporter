@@ -32,6 +32,8 @@
     includeAttachments: true,
     includeTimestamps: true,
     copyInsteadOfDownload: false,
+    zipArchive: false,       // download one .zip: export file + attachment text + manifest (#24)
+    projectZip: false,       // project bulk export as one .zip instead of many downloads (#24)
     showUsageInline: true,   // usage strip under the chat composer
     showUsageInPanel: true,  // usage section in the options panel
     sendUsageToTracker: false, // opt-in: POST redacted usage to the local Mac tracker
@@ -1313,7 +1315,8 @@ ${rows}
   // ---------- output ----------
 
   function downloadFile(content, filename, mime) {
-    const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+    const type = typeof content === 'string' ? `${mime};charset=utf-8` : mime;
+    const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1329,6 +1332,187 @@ ${rows}
     catch { /* no-op */ }
     try { return navigator.clipboard.writeText(text).then(() => true).catch(() => false); }
     catch { return false; }
+  }
+
+  // ---------- ZIP archive (#24) ----------
+
+  // Dependency-free STORE (no compression) ZIP writer. Entry names are UTF-8
+  // (general-purpose flag bit 11). No ZIP64, so the archive is capped well
+  // under 4 GB by ZIP_MAX_BYTES.
+  const ZIP_MAX_BYTES = 256 * 1024 * 1024;
+  const TEXT_EXTS = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|ts|py|rb|go|rs|java|c|cpp|h|sh|ya?ml|toml|ini|log|sql)$/i;
+
+  let crcTable = null;
+  function crc32(bytes) {
+    if (!crcTable) {
+      crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[n] = c >>> 0;
+      }
+    }
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  const utf8 = (s) => new TextEncoder().encode(String(s ?? ''));
+
+  function dosDateTime(d) {
+    const year = Math.max(1980, d.getFullYear());
+    return {
+      time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+      date: ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+    };
+  }
+
+  // entries: [{ name, data: string | Uint8Array }] -> Uint8Array of a .zip.
+  function buildZip(entries, when = new Date()) {
+    const { time, date } = dosDateTime(when);
+    const locals = [];
+    const centrals = [];
+    let offset = 0;
+    for (const entry of entries) {
+      const name = utf8(entry.name);
+      const data = typeof entry.data === 'string' ? utf8(entry.data) : entry.data;
+      const crc = crc32(data);
+      const local = new Uint8Array(30 + name.length);
+      const lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true);
+      lv.setUint16(4, 20, true);       // version needed
+      lv.setUint16(6, 0x0800, true);   // UTF-8 names
+      lv.setUint16(8, 0, true);        // STORE
+      lv.setUint16(10, time, true);
+      lv.setUint16(12, date, true);
+      lv.setUint32(14, crc, true);
+      lv.setUint32(18, data.length, true);
+      lv.setUint32(22, data.length, true);
+      lv.setUint16(26, name.length, true);
+      lv.setUint16(28, 0, true);
+      local.set(name, 30);
+      const central = new Uint8Array(46 + name.length);
+      const cv = new DataView(central.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);       // version made by
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x0800, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, time, true);
+      cv.setUint16(14, date, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.length, true);
+      cv.setUint32(24, data.length, true);
+      cv.setUint16(28, name.length, true);
+      cv.setUint32(42, offset, true);  // extra, comment, disk, attrs stay 0
+      central.set(name, 46);
+      locals.push(local, data);
+      centrals.push(central);
+      offset += local.length + data.length;
+    }
+    const cdSize = centrals.reduce((n, c) => n + c.length, 0);
+    const end = new Uint8Array(22);
+    const ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true);
+    ev.setUint32(16, offset, true);
+    const out = new Uint8Array(offset + cdSize + end.length);
+    let p = 0;
+    for (const part of [...locals, ...centrals, end]) { out.set(part, p); p += part.length; }
+    return out;
+  }
+
+  // One path segment: no separators, control characters or leading dots, so
+  // an entry can't climb out of its folder ("../x") or hide itself.
+  function zipEntryName(name, fallback = 'attachment') {
+    const raw = String(name ?? '');
+    if (!/[^.\s_/\\]/.test(raw)) return fallback;
+    const clean = sanitizeFilename(raw).replace(/^[.\s_]+/, '');
+    return clean || fallback;
+  }
+
+  // Returns a function that makes each full path unique: "a.txt", "a (2).txt".
+  function uniqueNamer() {
+    const used = new Set();
+    return (path) => {
+      let candidate = path;
+      for (let n = 2; used.has(candidate.toLowerCase()); n++) {
+        const m = path.match(/^(.*?)(\.[^./]+)?$/);
+        candidate = `${m[1]} (${n})${m[2] ?? ''}`;
+      }
+      used.add(candidate.toLowerCase());
+      return candidate;
+    };
+  }
+
+  // Attachment files for the exported messages, from what the conversation
+  // API already returned. Only inline extracted text can be archived; files
+  // without it (images, PDFs without extracted text) are listed as not
+  // downloadable. Nothing is fetched, and no URL is copied into the manifest.
+  // dir: folder inside the zip; unique: shared uniqueNamer; budget: { left }.
+  function collectAttachments(thread, { dir = 'attachments', unique = uniqueNamer(), budget = { left: ZIP_MAX_BYTES } } = {}) {
+    const files = [];
+    const manifest = [];
+    thread.forEach((msg, i) => {
+      if (msg.omitted) return;
+      const position = msg.position ?? i + 1;
+      const atts = [...(msg.attachments ?? []), ...(msg.files_v2 ?? [])];
+      for (const att of atts) {
+        const original = String(att?.file_name ?? att?.name ?? 'attachment');
+        const content = att?.extracted_content ?? att?.content ?? '';
+        const item = {
+          message: position,
+          sender: msg.sender ?? null,
+          file_name: original,
+          ...(att?.file_type ?? att?.file_kind ? { file_type: att.file_type ?? att.file_kind } : {}),
+          ...(Number.isFinite(att?.file_size) ? { file_size: att.file_size } : {}),
+        };
+        if (typeof content !== 'string' || !content) {
+          manifest.push({ ...item, status: 'not downloadable', reason: 'The API response has no file contents for this attachment.' });
+          continue;
+        }
+        const data = utf8(content);
+        if (data.length > budget.left) {
+          manifest.push({ ...item, status: 'skipped', reason: 'Archive size limit reached.' });
+          continue;
+        }
+        budget.left -= data.length;
+        let base = zipEntryName(original);
+        if (!TEXT_EXTS.test(base)) base += '.txt';
+        const path = unique(`${dir}/${String(position).padStart(3, '0')}_${base}`);
+        files.push({ name: path, data });
+        manifest.push({ ...item, status: 'included', path, content: 'extracted_text', bytes: data.length });
+      }
+    });
+    return { files, manifest };
+  }
+
+  // A single chat's archive: the export file, its attachments and manifest.json.
+  function buildChatZip({ content, filename, thread, meta, data, format }) {
+    const unique = uniqueNamer();
+    const exportName = unique(filename);
+    const exportBytes = utf8(content);
+    const budget = { left: ZIP_MAX_BYTES - exportBytes.length };
+    const atts = collectAttachments(thread, { unique, budget });
+    const manifest = {
+      exporter: 'claude-ai-chat-exporter',
+      version: VERSION,
+      exported_at: new Date().toISOString(),
+      title: meta.title,
+      conversation_id: data?.uuid ?? null,
+      source_url: meta.url ?? null,
+      format,
+      export_file: exportName,
+      attachments: atts.manifest,
+      note: 'Only attachment text the conversation API returned is included. Entries marked "not downloadable" or "skipped" are not in this archive.',
+    };
+    return buildZip([
+      { name: exportName, data: exportBytes },
+      ...atts.files,
+      { name: unique('manifest.json'), data: JSON.stringify(manifest, null, 2) },
+    ]);
   }
 
   // ---------- UI ----------
@@ -1361,6 +1545,7 @@ ${rows}
     ['includeAttachments', 'Include attachments'],
     ['includeTimestamps', 'Include timestamps'],
     ['copyInsteadOfDownload', 'Copy to clipboard (no download)'],
+    ['zipArchive', 'Download as ZIP with attachments'],
   ];
 
   const USAGE_TOGGLES = [
@@ -1701,7 +1886,8 @@ ${rows}
     if (getProjectIdFromUrl()) {
       const projectBtn = el('button', { type: 'button', className: 'tce-project', textContent: 'Export all chats in this project' });
       projectBtn.addEventListener('click', () => { close(false); void startProjectExport(); });
-      projectBox.append(el('div', { className: 'tce-label', textContent: 'Project' }), projectBtn);
+      projectBox.append(el('div', { className: 'tce-label', textContent: 'Project' }), projectBtn,
+        toggleRow(['projectZip', 'Download as one ZIP']));
     }
 
     panel.append(head, fmtLabel, seg, selectBtn, optLabel, opts, projectBox, usageLabel, usageBox, usageOpts, bridgeOpts, foot);
@@ -2026,6 +2212,8 @@ ${rows}
       const stamp = datestamp();
       const total = chats.length;
       let failed = 0;
+      // One ZIP (#24): files are collected here and downloaded once at the end.
+      const zip = prefs.projectZip ? { entries: [], unique: uniqueNamer(), budget: { left: ZIP_MAX_BYTES } } : null;
 
       const { results, cancelled } = await runBatch(chats, async (chat, i) => {
         if (!ctl.cancelled) {
@@ -2039,7 +2227,18 @@ ${rows}
         const meta = { title, url: `https://claude.ai/chat/${chat.id}` };
         const { content, ext, mime } = renderExport(thread, meta, data, format);
         // The id prefix keeps same-title chats from overwriting each other.
-        const filename = `${sanitizeFilename(title)}_${chat.id.slice(0, 8)}_${stamp}.${ext}`;
+        const base = `${sanitizeFilename(title)}_${chat.id.slice(0, 8)}`;
+        if (zip) {
+          const bytes = new TextEncoder().encode(content);
+          if (bytes.length > zip.budget.left) throw new Error('Archive size limit reached.');
+          zip.budget.left -= bytes.length;
+          const filename = zip.unique(`${base}.${ext}`);
+          zip.entries.push({ name: filename, data: bytes });
+          const atts = collectAttachments(thread, { dir: `${base}_attachments`, unique: zip.unique, budget: zip.budget });
+          zip.entries.push(...atts.files);
+          return { filename, messages: thread.length, attachments: atts.manifest };
+        }
+        const filename = `${base}_${stamp}.${ext}`;
         downloadFile(content, filename, mime);
         return { filename, messages: thread.length };
       }, {
@@ -2061,16 +2260,25 @@ ${rows}
         chats: chats.map((chat, i) => {
           const r = results[i];
           if (!r) return { uuid: chat.id, name: chat.name, status: 'skipped' };
-          return r.ok
-            ? { uuid: chat.id, name: chat.name, status: 'ok', filename: r.value.filename, messages: r.value.messages }
-            : { uuid: chat.id, name: chat.name, status: 'failed', error: r.error };
+          if (!r.ok) return { uuid: chat.id, name: chat.name, status: 'failed', error: r.error };
+          return {
+            uuid: chat.id, name: chat.name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
+            ...(r.value.attachments ? { attachments: r.value.attachments } : {}),
+          };
         }),
       };
       const label = sanitizeFilename(projectLabel(projectId));
-      downloadFile(JSON.stringify(manifest, null, 2), `${label}_manifest_${stamp}.json`, 'application/json');
+      if (zip) {
+        manifest.archive = 'zip';
+        zip.entries.push({ name: zip.unique('manifest.json'), data: JSON.stringify(manifest, null, 2) });
+        downloadFile(buildZip(zip.entries), `${label}_${stamp}.zip`, 'application/zip');
+      } else {
+        downloadFile(JSON.stringify(manifest, null, 2), `${label}_manifest_${stamp}.json`, 'application/json');
+      }
 
       const summary = `Exported ${exported} of ${total} chats` +
-        (failed ? `, ${failed} failed` : '') + (cancelled ? ', cancelled' : '') + '. See the manifest file.';
+        (failed ? `, ${failed} failed` : '') + (cancelled ? ', cancelled' : '') +
+        (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
       setStatusState(statusDiv, failed || cancelled ? 'error' : 'success');
       text.textContent = summary;
       notify(summary);
@@ -2146,6 +2354,12 @@ ${rows}
         setStatusState(statusDiv, 'success');
         statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)`;
         notify(`Copied ${format} to clipboard`);
+      } else if (prefs.zipArchive) {
+        const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
+        downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
+        setStatusState(statusDiv, 'success');
+        statusDiv.textContent = `Done. Downloaded ${zipName}`;
+        notify(`Downloaded ${zipName}`);
       } else {
         downloadFile(content, filename, mime);
         setStatusState(statusDiv, 'success');
