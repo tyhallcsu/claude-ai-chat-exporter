@@ -2,6 +2,10 @@
   "name": "claude-ai-chat-exporter",
   "private": true,
   "scripts": {
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test \"test/**/*.test.js\"",
+    "e2e": "node --test e2e/exporter.e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2"
   }
 }
