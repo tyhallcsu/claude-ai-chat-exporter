@@ -36,6 +36,11 @@ test('README Options table lists every default preference', () => {
   }
 });
 
-test('docs do not change the version', () => {
-  assert.match(read('claude-ai-chat-exporter.user.js'), /@version\s+2026\.12\.10\.1/);
+test('@version, VERSION and the newest CHANGELOG release agree', () => {
+  const src = read('claude-ai-chat-exporter.user.js');
+  const meta = src.match(/@version\s+(\S+)/)[1];
+  const constant = src.match(/const VERSION = '([^']+)'/)[1];
+  const latest = read('CHANGELOG.md').match(/^## \[(\d{4}\.\d{2}\.\d{2}\.\d+)\]/m)[1];
+  assert.equal(constant, meta);
+  assert.equal(latest, meta);
 });
