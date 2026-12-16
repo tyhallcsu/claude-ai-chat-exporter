@@ -491,13 +491,40 @@ test('fallback: no clipboard API gives a clear error', async () => {
   assert.equal(statusText(env), 'Export failed: Clipboard API unavailable — cannot use DOM fallback.');
 });
 
-test('fallback: restores the exact original writeText function',
-  { todo: 'Known bug (low severity, userscript unchanged): extractViaDomFallback restores writeText.bind(clipboard), not the original function, so after a fallback export the page keeps an own-property wrapper over Clipboard.prototype.writeText. Calls still behave the same.' },
-  async () => {
-    const { env, clipboard, original } = fallbackEnv((clip) => [group(false, () => { clip.writeText('x'); })]);
-    await env.api.extractViaDomFallback({ textContent: '' });
-    assert.equal(clipboard.writeText, original);
+test('fallback: restores the exact original writeText function', async () => {
+  const { env, clipboard, original } = fallbackEnv((clip) => [group(false, () => { clip.writeText('x'); })]);
+  const before = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+  await env.api.extractViaDomFallback({ textContent: '' });
+  assert.equal(clipboard.writeText, original);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(clipboard, 'writeText'), before);
+});
+
+test('fallback: a prototype-only writeText is left with no own property afterwards', async () => {
+  const proto = { writeText() { return Promise.resolve(); } };
+  const clipboard = Object.create(proto);
+  const env = load({
+    pathname: CHAT_PATH, fakeClock: true, cookie: '', clipboard,
+    querySelectorAll: () => [group(false, () => { clipboard.writeText('x'); })],
   });
+  await env.api.extractViaDomFallback({ textContent: '' });
+  assert.equal(Object.hasOwn(clipboard, 'writeText'), false);
+  assert.equal(clipboard.writeText, proto.writeText);
+});
+
+test('fallback: writeText is restored exactly when the export throws', async () => {
+  const { env, clipboard, original } = fallbackEnv(() => [group(false, () => { throw new Error('detached node'); })]);
+  await assert.rejects(env.api.extractViaDomFallback({ textContent: '' }), /detached node/);
+  assert.equal(clipboard.writeText, original);
+
+  const proto = { writeText() { return Promise.resolve(); } };
+  const protoClip = Object.create(proto);
+  const env2 = load({
+    pathname: CHAT_PATH, fakeClock: true, cookie: '', clipboard: protoClip,
+    querySelectorAll: () => [group(false, () => { throw new Error('detached node'); })],
+  });
+  await assert.rejects(env2.api.extractViaDomFallback({ textContent: '' }), /detached node/);
+  assert.equal(Object.hasOwn(protoClip, 'writeText'), false);
+});
 
 // ---------- UI restoration around exports ----------
 

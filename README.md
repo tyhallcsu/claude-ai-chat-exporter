@@ -56,7 +56,7 @@ Open either link in a browser with [Tampermonkey](https://www.tampermonkey.net/)
 - **Opt-in tracker bridge** — off by default. With **Send usage to the Mac tracker** on and a token pasted from the tracker's Settings, the script posts your active org's usage (hashed org id plus limit windows) to `127.0.0.1:47613` at most once a minute and fails silently. See [docs/usage-bridge.md](docs/usage-bridge.md).
 - **Keyboard shortcut** — `Alt+Shift+E` triggers an export with the current format.
 - **Menu commands** — per-format export entries in the userscript manager menu.
-- **Safe clipboard patching** — the DOM fallback always restores `navigator.clipboard.writeText` in `finally`, after the capture attempt, including when that attempt throws. This does not guarantee a complete fallback export.
+- **Safe clipboard patching** — the DOM fallback always restores the page's exact `navigator.clipboard.writeText` (its own property, or none so the prototype method shows through) in `finally`, after the capture attempt, including when that attempt throws. This does not guarantee a complete fallback export.
 
 ## Usage
 
