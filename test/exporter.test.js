@@ -241,17 +241,19 @@ test('#12 missed and late copies do not shift messages', async () => {
   const groups = [
     makeGroup(false, (c) => c.writeText('A')),
     // Missed within its window; arrives late during item 2's window.
-    makeGroup(true, (c) => { setTimeout(() => c.writeText('B-late'), 1900).unref(); }),
+    makeGroup(true, (c) => { env.ctx.setTimeout(() => c.writeText('B-late'), 1900); }),
     makeGroup(false, (c) => c.writeText('C')),
   ].map((g) => g(clipboard));
-  const { api } = load({ clipboard, querySelectorAll: () => groups });
+  // Virtual clock: the 1.8s copy windows and the late write elapse instantly.
+  const env = load({ clipboard, querySelectorAll: () => groups, fakeClock: true });
+  const { api } = env;
 
   const msgs = await api.extractViaDomFallback({ textContent: '' });
   assert.deepEqual(msgs.map((m) => [m.sender, m.content[0].text]),
     [['human', 'A'], ['human', 'C']]);
 
   // Late write after the loop must not land anywhere or throw.
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise((r) => env.ctx.setTimeout(r, 200));
   assert.equal(msgs.length, 2);
 });
 
