@@ -3,6 +3,10 @@
 // Offline harness: loads the userscript into a fresh vm context with stubbed
 // browser and GM_* APIs. Nothing here touches the network or real data.
 
+// The Markdown/HTML headings and golden files use local time; pin one zone so
+// every machine and CI render the same text (goldens were written in Denver).
+process.env.TZ = 'America/Denver';
+
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
