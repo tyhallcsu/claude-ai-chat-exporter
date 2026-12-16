@@ -6,6 +6,8 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+## [2026.12.15.1] - 2026-12-15
+
 ### Added
 - ZIP export with attachments (#24). The **Download as ZIP with attachments** option saves one `.zip` with the export file, each attachment's extracted text under `attachments/`, and a `manifest.json` listing every attachment as `included`, `not downloadable` (no contents in the API response, such as images) or `skipped` (over the 256 MB archive limit). Nothing extra is fetched and no file URLs are stored. Entry names are sanitized (no `../`, separators or control characters) and duplicates get ` (2)`, ` (3)`.
 - Project bulk export (#39) has a **Download as one ZIP** option: every chat, its attachment text and the manifest in a single `.zip`, so the browser doesn't ask to allow multiple downloads.
