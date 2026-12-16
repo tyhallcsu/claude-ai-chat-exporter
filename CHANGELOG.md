@@ -7,6 +7,7 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ## [Unreleased]
 
 ### Fixed
+- Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 
 ## [2026.12.15.1] - 2026-12-15
