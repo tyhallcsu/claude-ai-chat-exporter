@@ -27,7 +27,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 | Docs/roadmap README (parallel Codex session) | #18–#21 closed as duplicates | #27 | — |
 
 ## Tests and reviews
-- `npm test`: 75 tests, 74 pass, 1 todo (known writeText-restore bug) (node:test, no dependencies).
+- `npm test`: 207 tests, all pass, 0 todo (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
 - `node docs/notes/node-harness.js`, run from the repo root: shared export (5 msgs), 403 error, and the `/chat` route all pass.
 - Live in-page run on claude.ai, v2026.09.29.3, loaded with a GM API shim:
   - **Shared chat:** Markdown, HTML and JSON all have 5 messages in order; the HTML has no `<script>`.

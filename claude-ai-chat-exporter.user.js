@@ -1463,8 +1463,11 @@ ${rows}
     // window are dropped, so a missed copy can't shift later messages.
     const captures = new Array(items.length).fill('');
     let active = -1;
-    const origWrite = navigator.clipboard.writeText.bind(navigator.clipboard);
-    navigator.clipboard.writeText = async (text) => {
+    // Save the page's own writeText descriptor (usually none: the method lives
+    // on Clipboard.prototype) so the finally block can put back exactly that.
+    const clipboard = navigator.clipboard;
+    const ownWrite = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+    clipboard.writeText = async (text) => {
       if (active >= 0 && !captures[active] && typeof text === 'string' && text.trim()) {
         captures[active] = text;
       }
@@ -1482,7 +1485,8 @@ ${rows}
       }
     } finally {
       active = -1;
-      navigator.clipboard.writeText = origWrite;
+      if (ownWrite) Object.defineProperty(clipboard, 'writeText', ownWrite);
+      else delete clipboard.writeText;
     }
 
     return items.map((it, i) => ({
