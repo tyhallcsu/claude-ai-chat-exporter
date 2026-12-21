@@ -238,6 +238,7 @@ The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clip
 ## Testing
 
 - `npm test`: the offline suite above. Node only, no install, no browser, no network.
+- `npm run release:dryrun`: checks a release candidate without changing anything (header, version vs CHANGELOG, `@match`/`@grant`/`@connect`/`@require` diff vs the last release, greasyfork.md coverage, size, `npm test`). See [docs/release-checklist.md](docs/release-checklist.md).
 - `npm run e2e`: an end-to-end harness in headless Chromium ([Playwright](https://playwright.dev), a dev dependency). Run `npm install` once, and `npx playwright install chromium` if no Chromium for that Playwright version is cached.
 
 `e2e/server.mjs` serves a fake claude.ai on `127.0.0.1`: one stand-in chat page for every route and made-up JSON for the endpoints the script reads (`chat_conversations/<id>`, the paginated `chat_conversations_v2` list, the plain-array `projects/<id>/conversations` list; one chat returns 404 on both the REST and RPC routes). The page loads `e2e/gm-shim.js` (`GM_getValue`/`GM_setValue` on `localStorage`, and recorders for notifications, menu commands and the clipboard), then the unmodified userscript. The tests in `e2e/exporter.e2e.mjs` click through range export (#23), ZIP output (#24), preview with redaction and the JSON field filter (#22), project bulk export (#39) and the batch chat picker with one ZIP (#25), and check the downloaded files through Playwright's download events. After each test they also check:

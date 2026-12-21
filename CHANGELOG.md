@@ -6,6 +6,9 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+### Added
+- `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
+
 ### Fixed
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
