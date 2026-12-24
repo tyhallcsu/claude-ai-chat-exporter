@@ -106,7 +106,8 @@
       .replace(/\s+/g, '_')
       .replace(/_{2,}/g, '_')
       .replace(/^_+|_+$/g, '')
-      .slice(0, 120) || 'claude_conversation';
+      .slice(0, 120)
+      .replace(/[\uD800-\uDBFF]$/, '') || 'claude_conversation';
   }
 
   function escapeHtml(s) {
@@ -1227,8 +1228,14 @@
     // behind the end of the match, so digits after the number ("0958. 2026")
     // just end it early. Requiring the "+" keeps dates, times, versions and
     // bare digit runs out; the lookarounds keep it out of longer tokens.
+    // A North American number never starts right after a digit and "." or ","
+    // (3.1415926535, 2,5550100100). A bare 10-digit run with no prefix or
+    // separator counts only when it is a valid number, area code and exchange
+    // both starting 2-9 (8005550199), so unix timestamps (1735084800) and ids
+    // stay. With a leading 1 or +1 (18005550199) it is always redacted.
     ['redactPhones', 'phone numbers', new RegExp(
-      '(?<![\\w+-])(?:\\+\\d{1,3}[ .-]?|1[ .-]?)?(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}(?![\\w-])' +
+      '(?<![\\w+-])(?<!\\d[.,])(?:(?:\\+\\d{1,3}[ .-]?|1[ .-]?)(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}' +
+      '|(?!\\d{10})(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}|[2-9]\\d\\d[2-9]\\d{6})(?![\\w-])' +
       '|(?<![\\w+-])(?:\\(\\+[1-9]\\d{0,2}\\)|\\+[1-9]\\d{0,2})(?:[ .-]*\\(0\\))?(?:[ .-]*(?:\\(\\d{1,5}\\)|\\d{1,5})){1,5}' +
       '(?<=\\+(?:[ .()-]*\\d){8,15})(?![\\w-])', 'g')],
   ];
@@ -1571,6 +1578,10 @@ ${rows}
 
   // entries: [{ name, data: string | Uint8Array }] -> Uint8Array of a .zip.
   function buildZip(entries, when = new Date()) {
+    // The end record keeps the count in 16 bits; more would wrap silently.
+    if (entries.length > 0xffff) {
+      throw new Error(`ZIP would hold ${entries.length} files; the limit is 65535. Export fewer chats per ZIP.`);
+    }
     const { time, date } = dosDateTime(when);
     const locals = [];
     const centrals = [];

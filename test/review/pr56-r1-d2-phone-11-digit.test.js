@@ -12,7 +12,7 @@ const { load } = require('../helpers/harness');
 test('PR 56 R1-D2: phone redaction covers 1NXXNXXXXXX', () => {
   const { api } = load();
   const rules = api.redactionRules({ redactEmails: false, redactPhones: true, redactUrls: false, redactCustom: '' });
-  assert.equal(api.redactText('call 5550100199 now', rules), 'call [redacted] now');
+  assert.equal(api.redactText('call 5552100199 now', rules), 'call [redacted] now');
   assert.equal(api.redactText('call +15550100199 now', rules), 'call [redacted] now');
   assert.equal(api.redactText('call 15550100199 now', rules), 'call [redacted] now');
 });
