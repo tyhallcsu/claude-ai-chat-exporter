@@ -44,3 +44,33 @@ test('@version, VERSION and the newest CHANGELOG release agree', () => {
   assert.equal(constant, meta);
   assert.equal(latest, meta);
 });
+
+test('README menu-command list names every GM_registerMenuCommand entry', () => {
+  const script = read('claude-ai-chat-exporter.user.js');
+  const readme = read('README.md');
+  const line = readme.split('\n').find((l) => l.startsWith('- **Menu commands**'));
+  assert.ok(line, 'README has a Menu commands bullet');
+  const labels = [...script.matchAll(/GM_registerMenuCommand\('([^']+)'/g)].map((m) => m[1]);
+  assert.ok(labels.length >= 9, `found ${labels.length} menu commands`);
+  for (const label of labels) {
+    // The four "Export chat …" entries are summarized as one "Export (…)" item.
+    if (/^Export chat( as \w+| \(current format\))$/.test(label)) continue;
+    assert.ok(line.includes(label), `README Menu commands is missing "${label}"`);
+  }
+});
+
+test('README Markdown sample quotes thinking the way the renderer does', () => {
+  const script = read('claude-ai-chat-exporter.user.js');
+  const readme = read('README.md');
+  // renderMessageToMarkdown prefixes each thinking line with a single "> ".
+  assert.ok(script.includes('`> **[thinking]**\\n>\\n${t.split(\'\\n\').map((l) => `> ${l}`)'));
+  assert.match(readme, /> \*\*\[thinking\]\*\*\n>\n> [^>]/);
+});
+
+test('README does not describe closed #9 (HTML injection) as still open', () => {
+  const readme = read('README.md');
+  const note = readme.split('\n').find((l) => l.startsWith('**HTML safety:**'));
+  assert.ok(note, 'README keeps an HTML safety note');
+  assert.doesNotMatch(note, /tracked in|until this is fixed/i);
+  assert.match(note, /#9/);
+});
