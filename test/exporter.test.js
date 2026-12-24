@@ -250,11 +250,12 @@ test('#12 missed and late copies do not shift messages', async () => {
 
   const msgs = await api.extractViaDomFallback({ textContent: '' });
   assert.deepEqual(msgs.map((m) => [m.sender, m.content[0].text]),
-    [['human', 'A'], ['human', 'C']]);
+    [['human', 'A'], ['assistant', '*[message 2 could not be copied]*'], ['human', 'C']]);
 
   // Late write after the loop must not land anywhere or throw.
   await new Promise((r) => env.ctx.setTimeout(r, 200));
-  assert.equal(msgs.length, 2);
+  assert.equal(msgs.length, 3);
+  assert.equal(msgs[1].content[0].text, '*[message 2 could not be copied]*');
 });
 
 // ---------- UI (#8) ----------

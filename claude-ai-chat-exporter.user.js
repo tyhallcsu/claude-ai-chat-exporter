@@ -59,7 +59,8 @@
     chatInput: '[data-testid="chat-input"]',
   };
 
-  // chatApiStatus: HTTP status of the last non-ok chat API response, or null.
+  // chatApiStatus: HTTP status of the last non-ok chat API response, or
+  // '200 non-JSON' when an ok response could not be parsed, or null.
   // rpcFailures: '<Method> <outcome>' for each RPC method tried this export.
   // rpcMethods: cached promise of the RPC method names to try.
   const STATE = { isExporting: false, chatApiStatus: null, rpcFailures: [], rpcMethods: null };
@@ -192,7 +193,13 @@
         STATE.chatApiStatus = res.status;
         return RPC_RETRY_STATUSES.includes(res.status) ? await fetchChatViaRpc(orgId, conversationId) : null;
       }
-      return await res.json();
+      try {
+        return await res.json();
+      } catch (e) {
+        STATE.chatApiStatus = `${res.status} non-JSON`;
+        console.warn('[Claude Exporter] API response was not JSON:', e);
+        return null;
+      }
     } catch (e) {
       console.warn('[Claude Exporter] API fetch failed:', e);
       return null;
@@ -1083,6 +1090,10 @@
     return out;
   }
 
+  function missedText(n) {
+    return `${n} message${n === 1 ? '' : 's'} could not be copied`;
+  }
+
   function omittedText(gap) {
     const span = gap.from === gap.to ? `#${gap.from}` : `#${gap.from}–#${gap.to}`;
     return `${gap.count} message${gap.count === 1 ? '' : 's'} omitted (${span})`;
@@ -1171,6 +1182,7 @@
       meta.url ? `- **Source:** ${meta.url}` : null,
       meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
       meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
+      meta.missed ? `- **Missed:** ${missedText(meta.missed)}` : null,
       '',
       '---',
       '',
@@ -1211,8 +1223,10 @@
       model: data?.model ?? null,
       ...(meta.selection ? { selection: meta.selection } : {}),
       ...(meta.redaction ? { redaction: meta.redaction } : {}),
+      ...(meta.missed ? { missed_messages: meta.missed } : {}),
       messages: thread.map((m) => (m.omitted ? { omitted: true, count: m.count, from: m.from, to: m.to } : {
         ...(m.position ? { position: m.position } : {}),
+        ...(m.missed ? { missed: true } : {}),
         uuid: m.uuid,
         sender: m.sender,
         created_at: m.created_at,
@@ -1506,11 +1520,14 @@ ${rows}
       else delete clipboard.writeText;
     }
 
+    // A copy that timed out stays in the thread as a placeholder, flagged
+    // missed, so the turn order survives and the export can say what is gone.
     return items.map((it, i) => ({
       sender: it.type === 'assistant' ? 'assistant' : 'human',
       created_at: null,
-      content: [{ type: 'text', text: captures[i] }],
-    })).filter((m) => m.content[0].text);
+      content: [{ type: 'text', text: captures[i] || `*[message ${i + 1} could not be copied]*` }],
+      ...(captures[i] ? {} : { missed: true }),
+    }));
   }
 
   // ---------- title resolution ----------
@@ -2579,13 +2596,14 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     function render() {
       const format = fmtSelect.value || prefs.format;
       const rules = redactionRules();
-      const prepared = prepareExport(thread, { title: chatTitle, url }, rules);
+      const missed = thread.filter((m) => m.missed).length;
+      const prepared = prepareExport(thread, { title: chatTitle, url, ...(missed ? { missed } : {}) }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
       text.value = content;
       const name = FORMATS.find((f) => f.value === format)?.label ?? format;
       const n = thread.length;
       info.textContent = `${name} · ${n} message${n === 1 ? '' : 's'} · ${formatBytes(utf8(content).length)}` +
-        (source ? ` · source: ${source}` : '');
+        (source ? ` · source: ${source}` : '') + (missed ? ` · ${missedText(missed)}` : '');
       const omit = (prefs.jsonOmit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k));
       mode.textContent = [
         rules.labels.length ? `Redaction: ${rules.labels.join(', ')}` : 'Redaction: off',
@@ -2925,7 +2943,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       source = 'copy-button fallback';
     }
 
-    if (!thread.length) throw new Error('No messages were captured.');
+    if (!thread.some((m) => !m.missed)) throw new Error('No messages were captured.');
     return { data, thread, url, title: resolveTitle(data), source };
   }
 
@@ -2945,32 +2963,35 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       if (selected && !selected.size) throw new Error('No messages selected.');
       const picks = applySelection(fullThread, selected);
       const count = picks.filter((m) => !m.omitted).length;
+      const missed = picks.filter((m) => m.missed).length;
       const { thread, meta } = prepareExport(picks, {
         title,
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
+        ...(missed ? { missed } : {}),
       });
       const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
       const archive = prefs.zipArchive && !copy;
       const { content, ext, mime } = renderExport(thread, meta, data, format, { archive });
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
+      const warn = missed ? ` (${missedText(missed)})` : '';
 
       if (copy) {
         const copied = await Promise.resolve(copyToClipboard(content));
         if (!copied) throw new Error('Clipboard write failed');
         setStatusState(statusDiv, 'success');
-        statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)`;
+        statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)${warn}`;
         notify(`Copied ${format} to clipboard`);
       } else if (archive) {
         const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
         downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
         setStatusState(statusDiv, 'success');
-        statusDiv.textContent = `Done. Downloaded ${zipName}`;
+        statusDiv.textContent = `Done. Downloaded ${zipName}${warn}`;
         notify(`Downloaded ${zipName}`);
       } else {
         downloadFile(content, filename, mime);
         setStatusState(statusDiv, 'success');
-        statusDiv.textContent = `Done. Downloaded ${filename}`;
+        statusDiv.textContent = `Done. Downloaded ${filename}${warn}`;
         notify(`Downloaded ${filename}`);
       }
       void refreshUsage();
