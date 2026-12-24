@@ -9,7 +9,13 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Added
 - `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
 
+### Changed
+- HTML export renders thinking as a styled quote, tool calls, tool results and attachments as collapsible `<details>` blocks, and images as a placeholder, instead of showing the exporter's own Markdown markup (`**`, `>`, backticks). Every value stays HTML-escaped; message text keeps the minimal paragraph and code-fence rendering.
+
 ### Fixed
+- Base64 images and files inside tool results are no longer dumped into Markdown and HTML: they render as `[image]` or `[<type> data omitted]`. JSON still keeps the raw data.
+- HTML rendering no longer slows down quadratically on messages with many unclosed code fences: fences are tokenized line by line in one pass (20,000 unclosed openers now render in milliseconds). Output for every other input is unchanged.
+- Tool names with backticks and attachment names with `*`, `_`, backticks, brackets or `~` no longer break the Markdown: tool names get a longer code span and attachment names have Markdown punctuation escaped.
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 

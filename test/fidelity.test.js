@@ -311,9 +311,9 @@ test('attachments: files_v2 and alternate keys, empty content, and the toggle', 
 test('tool_result array parts: text joined, other parts as JSON', () => {
   const { api } = load();
   const md = api.renderMessageToMarkdown({
-    content: [{ type: 'tool_result', content: [{ type: 'text', text: 'line' }, { type: 'image', id: 1 }] }],
+    content: [{ type: 'tool_result', content: [{ type: 'text', text: 'line' }, { type: 'chart', id: 1 }, { type: 'image', id: 2 }] }],
   });
-  assert.equal(md, '**← tool_result**\n\n```\nline\n{\n  "type": "image",\n  "id": 1\n}\n```');
+  assert.equal(md, '**← tool_result**\n\n```\nline\n{\n  "type": "chart",\n  "id": 1\n}\n[image]\n```');
 });
 
 // ---------- preferences ----------
