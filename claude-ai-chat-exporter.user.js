@@ -1228,14 +1228,14 @@
     // behind the end of the match, so digits after the number ("0958. 2026")
     // just end it early. Requiring the "+" keeps dates, times, versions and
     // bare digit runs out; the lookarounds keep it out of longer tokens.
-    // A North American number never starts right after a digit and "." or ","
-    // (3.1415926535, 2,5550100100). A bare 10-digit run with no prefix or
-    // separator counts only when it is a valid number, area code and exchange
-    // both starting 2-9 (8005550199), so unix timestamps (1735084800) and ids
-    // stay. With a leading 1 or +1 (18005550199) it is always redacted.
+    // Bare digit runs need care. After a decimal point (2.7182818284) they are
+    // left alone, and a bare 10-digit run counts only when its area code
+    // starts 2-9, so unix timestamps (1735084800) stay. A comma is no reason to
+    // skip: numbers in a comma-separated list are all redacted. Forms with
+    // separators, and 11 digits with a leading 1, are always redacted.
     ['redactPhones', 'phone numbers', new RegExp(
-      '(?<![\\w+-])(?<!\\d[.,])(?:(?:\\+\\d{1,3}[ .-]?|1[ .-]?)(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}' +
-      '|(?!\\d{10})(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}|[2-9]\\d\\d[2-9]\\d{6})(?![\\w-])' +
+      '(?<![\\w+-])(?:(?<!(?<!\\d)\\d{1,9}\\.)|(?!1?\\d{10}(?!\\d)))(?:(?:\\+\\d{1,3}[ .-]?|1[ .-]?)(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}' +
+      '|(?!\\d{10})(?:\\(\\d{3}\\)|\\d{3})[ .-]?\\d{3}[ .-]?\\d{4}|[2-9]\\d{9})(?![\\w-])' +
       '|(?<![\\w+-])(?:\\(\\+[1-9]\\d{0,2}\\)|\\+[1-9]\\d{0,2})(?:[ .-]*\\(0\\))?(?:[ .-]*(?:\\(\\d{1,5}\\)|\\d{1,5})){1,5}' +
       '(?<=\\+(?:[ .()-]*\\d){8,15})(?![\\w-])', 'g')],
   ];

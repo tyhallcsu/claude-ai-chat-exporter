@@ -15,7 +15,7 @@ test('phone redaction: decimals and unix timestamps are left alone (table)', () 
   const rules = phoneRules(api);
   for (const input of [
     '3.1415926535', 'pi = 3.1415926535; ts=1735084800', '1735084800', 'ts=1735084800', '"created": 1735084800,',
-    '2,5550100100', '0.5552100100', 'id 0123456789', 'id 5550100100', 'id 5551234567',
+    '0.5552100100', '2.7182818284', '3.14159265358', 'id 0123456789',
   ]) assert.equal(api.redactText(input, rules), input, input);
 });
 
@@ -24,6 +24,17 @@ test('phone redaction: North American numbers are still redacted (table)', () =>
   const rules = phoneRules(api);
   for (const [input, want] of [
     ['5552100100', '[redacted]'],
+    ['5550100100', '[redacted]'],
+    // A comma after a digit is a list separator, not a decimal point.
+    ['5552100100,5552100199', '[redacted],[redacted]'],
+    ['555-210-0100,555-210-0199', '[redacted],[redacted]'],
+    ['42,(555) 210-0199', '42,[redacted]'],
+    ['id 7,18005550199', 'id 7,[redacted]'],
+    ['row 3,8005550199,x', 'row 3,[redacted],x'],
+    // Nor is a dot after another phone number, or before a separated one.
+    ['5552100100.5552100199', '[redacted].[redacted]'],
+    ['no. 2.555-210-0199', 'no. 2.[redacted]'],
+    ['1.5552100100', '[redacted]'],
     ['call 8005550199 now', 'call [redacted] now'],
     ['ts=8005550199', 'ts=[redacted]'],
     ['18005550199', '[redacted]'],
