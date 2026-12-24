@@ -135,7 +135,7 @@ Here's my response.
 Full structured dump including message UUIDs, timestamps, and raw `content` parts — useful for downstream processing.
 
 ### HTML
-Standalone single-file HTML page with light/dark styling.
+Standalone single-file HTML page with light/dark styling. Thinking is a styled quote, tool calls, tool results and attachments are collapsible `<details>` blocks, and images are `[image]` placeholders; message text gets the minimal renderer (paragraphs and fenced code).
 
 ## Options
 
@@ -177,7 +177,7 @@ The thinking, tool, and attachment toggles affect Markdown and HTML rendering. *
 - **Redaction is best-effort.** It runs in the page and catches emails, North American and `+`-prefixed international phone numbers, URLs and your custom list; read the preview before sharing.
 - Claude's internal API, organization cookie, and page selectors may change. An API-first implementation is not a guarantee of compatibility with every current account or interface.
 - The DOM fallback captures copyable messages present on the page. Unloaded messages and rich API metadata may be missing. If a copy action times out, review the exported text and sender order before relying on the result.
-- Attachments are represented by names and available extracted content. Image content becomes an `[image]` placeholder; original images and uploaded files are not bundled, even in a ZIP (they appear in its manifest as "not downloadable").
+- Attachments are represented by names and available extracted content. Image content, including base64 images and files inside tool results, becomes a placeholder in Markdown and HTML (JSON keeps the raw data); original images and uploaded files are not bundled, even in a ZIP (they appear in its manifest as "not downloadable").
 - HTML is a standalone styled document with a minimal renderer, not a full Markdown engine or a reproduction of Claude's interface.
 - If export fails, confirm you are on a conversation page, signed in, and the userscript is enabled for the page. If clipboard output is unavailable, turn off **Copy to clipboard** and try downloading. Since v2026.09.29.2 a failed browser clipboard write is reported as an error, but when your userscript manager's `GM_setClipboard` is used it gives no confirmation, so verify the actual paste.
 
