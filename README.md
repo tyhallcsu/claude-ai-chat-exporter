@@ -24,7 +24,7 @@ Author: [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall). Mirro
 | **JSON** | Analysis: structured messages and raw metadata; inclusion toggles do not filter it |
 | **HTML** | Browser reading: styled cards with light/dark support and a minimal renderer |
 
-**HTML safety:** raw-content injection is tracked in [#9](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/9). Prefer JSON or Markdown viewed as plain text for untrusted conversations until this is fixed.
+**HTML safety:** since v2026.09.29.2 ([#9](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/9), fixed) every piece of conversation text in an HTML export (message text, code, thinking, tool input and output, attachment names and text, the title and the source link) is HTML-escaped, and the file contains no scripts. Offline tests feed hostile markup through it. The page is still a local file built from conversation text, so treat exports of untrusted chats with the usual care.
 
 **One conversation by default.** A normal export follows the active branch of an owned chat, or the available shared-chat snapshot. Project export and batch export (below) save several chats you choose, one file each. This is not an account-wide backup or an original-attachment downloader: attachments are saved as their extracted text only.
 
@@ -33,7 +33,7 @@ Author: [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall). Mirro
 - **Greasy Fork:** <https://greasyfork.org/en/scripts/574914-claude-ai-chat-exporter>
 - **GitHub raw (direct):** [claude-ai-chat-exporter.user.js](https://github.com/tyhallcsu/claude-ai-chat-exporter/raw/main/claude-ai-chat-exporter.user.js)
 
-**Recommended source for the current GitHub code:** [Install the userscript](https://github.com/tyhallcsu/claude-ai-chat-exporter/raw/main/claude-ai-chat-exporter.user.js). Check the version shown by your manager before replacing an existing install. The Greasy Fork listing may lag GitHub; publication parity is tracked in [#7](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/7).
+**Recommended source for the current GitHub code:** [Install the userscript](https://github.com/tyhallcsu/claude-ai-chat-exporter/raw/main/claude-ai-chat-exporter.user.js). Check the version shown by your manager before replacing an existing install. Greasy Fork syncs from GitHub `main` on its own and can lag it by a few hours ([#7](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/7), resolved).
 
 Open either link in a browser with [Tampermonkey](https://www.tampermonkey.net/) (or Violentmonkey / Greasemonkey) installed and confirm the install prompt.
 
@@ -55,7 +55,7 @@ Open either link in a browser with [Tampermonkey](https://www.tampermonkey.net/)
 - **RPC route for scheduled-task chats** — when the conversation API answers 404 or 403 (scheduled-task chats), the exporter tries claude.ai's own ConversationService RPC route (read-style methods only, names read from the page's scripts, with `GetConversationTree` / `GetConversation` as fallbacks) before the copy-button fallback, so thinking, tool use and attachments can come through. The request and response shapes are **unconfirmed** against a live session ([notes](docs/notes/rpc-route.md)); if both routes fail, the error names them.
 - **Opt-in tracker bridge** — off by default. With **Send usage to the Mac tracker** on and a token pasted from the tracker's Settings, the script posts your active org's usage (hashed org id plus limit windows) to `127.0.0.1:47613` at most once a minute and fails silently. See [docs/usage-bridge.md](docs/usage-bridge.md).
 - **Keyboard shortcut** — `Alt+Shift+E` triggers an export with the current format.
-- **Menu commands** — per-format export entries in the userscript manager menu.
+- **Menu commands** — the userscript manager menu has Export (current format, Markdown, JSON or HTML), Export all chats in this project, Preview export…, Export selected messages…, Batch export chats… and Toggle options panel.
 - **Safe clipboard patching** — the DOM fallback always restores the page's exact `navigator.clipboard.writeText` (its own property, or none so the prototype method shows through) in `finally`, after the capture attempt, including when that attempt throws. This does not guarantee a complete fallback export.
 
 ## Usage
@@ -120,7 +120,7 @@ Hello Claude...
 
 > **[thinking]**
 >
-> > The user is asking...
+> The user is asking...
 
 Here's my response.
 
@@ -149,7 +149,7 @@ Standalone single-file HTML page with light/dark styling.
 | Copy to clipboard | ❌ | Skip the download and copy the output instead |
 | Download as ZIP with attachments | ❌ | Download one `.zip` holding the export file, each attachment's extracted text (`attachments/`) and a `manifest.json`. Attachments with no contents in the API response (images, most uploaded files) are listed as "not downloadable". Ignored when **Copy to clipboard** is on |
 | Download as one ZIP (project and batch export) | ❌ | Project bulk export and batch export save every chat, its attachment text and the manifest in a single `.zip`, so the browser doesn't ask about multiple downloads |
-| Redact emails / phone numbers / URLs (Preview…) | ❌ | Replace each match with `[redacted]` in every format. Phone numbers are North American style (`555-010-0199`, `(555) 010-0199`, `+1 555.010.0199`) |
+| Redact emails / phone numbers / URLs (Preview…) | ❌ | Replace each match with `[redacted]` in every format. Phone numbers are North American style (`555-010-0199`, `(555) 010-0199`, `+1 555.010.0199`) or international with a leading `+` country code (`+44 20 7946 0958`, `+49 30 901820`) |
 | Custom redaction list (Preview…) | empty | One entry per line: a word or phrase (any case, whole word) or `/regex/flags`. Invalid patterns are skipped and named in the preview |
 | Show usage under chat composer | ✅ | Usage strip under the chat box |
 | Show usage in options panel | ✅ | Usage section in this panel |
@@ -174,12 +174,12 @@ The thinking, tool, and attachment toggles affect Markdown and HTML rendering. *
   - Batch export: `chat_conversations_v2` (or `chat_conversations`) for the list, then each chosen chat.
   - Usage bar: claude.ai's usage and organization endpoints, the same data as Claude's settings page.
 - **The one exception: the opt-in tracker bridge.** Off by default. When you turn it on and paste a token, the script sends redacted usage numbers (hashed org id, limit kind, model, percent, reset time; no cookies, emails, org names or conversation text) to `127.0.0.1:47613` on your own machine, via `GM_xmlhttpRequest` with `@connect 127.0.0.1`. Nothing leaves your computer.
-- **Redaction is best-effort.** It runs in the page and catches emails, North American phone numbers, URLs and your custom list; read the preview before sharing.
+- **Redaction is best-effort.** It runs in the page and catches emails, North American and `+`-prefixed international phone numbers, URLs and your custom list; read the preview before sharing.
 - Claude's internal API, organization cookie, and page selectors may change. An API-first implementation is not a guarantee of compatibility with every current account or interface.
 - The DOM fallback captures copyable messages present on the page. Unloaded messages and rich API metadata may be missing. If a copy action times out, review the exported text and sender order before relying on the result.
 - Attachments are represented by names and available extracted content. Image content becomes an `[image]` placeholder; original images and uploaded files are not bundled, even in a ZIP (they appear in its manifest as "not downloadable").
 - HTML is a standalone styled document with a minimal renderer, not a full Markdown engine or a reproduction of Claude's interface.
-- If export fails, confirm you are on a conversation page, signed in, and the userscript is enabled for the page. If clipboard output is unavailable, turn off **Copy to clipboard** and try downloading. The current clipboard path may report success even when a browser write fails; verify the actual paste.
+- If export fails, confirm you are on a conversation page, signed in, and the userscript is enabled for the page. If clipboard output is unavailable, turn off **Copy to clipboard** and try downloading. Since v2026.09.29.2 a failed browser clipboard write is reported as an error, but when your userscript manager's `GM_setClipboard` is used it gives no confirmation, so verify the actual paste.
 
 This is an independent userscript, not an official Anthropic export tool. No private account access is needed to inspect the source or view the synthetic preview.
 
@@ -190,7 +190,7 @@ This is an independent userscript, not an official Anthropic export tool. No pri
 | No Export button | Enable the script for `claude.ai` / `app.claude.ai`, reload the page, and check the userscript manager's site permissions |
 | Shared chat says no access | Sign in to an account allowed to view it, open the share URL, and reload. The snapshot path needs the organization cookie; it cannot bypass access restrictions |
 | “API unavailable and no copy buttons found” | Confirm the installed version and route. Shared-chat support was added in v2026.09.29.1; owned-chat fallback requires matching copy controls on the page |
-| “API returned 404 for this chat … no copy buttons were found” | Scheduled-task chats load through a newer claude.ai API the exporter doesn't call yet. Update to v2026.12.04.1 or later, which finds the current copy buttons; scroll so every message has loaded, then export again |
+| “API returned 404 for this chat (scheduled-task chats use a newer API) and no copy buttons were found” | This version didn't try the RPC route. Update to v2026.12.10.1 or later, which tries claude.ai's read-only RPC route on a 404 or 403 and then the current copy buttons; scroll so every message has loaded, then export again |
 | Browser asks to allow multiple downloads | Project and batch export save one file per chat, which browsers treat as multiple downloads. Allow it once for claude.ai, or turn on **Download as one ZIP** in the project panel or batch dialog to get a single `.zip` |
 | Project or batch list is empty, or “could not list chats” | The chat-list endpoints (`projects/<id>/conversations`, `conversations_v2`, `chat_conversations_v2`) and their response shapes are unconfirmed against live claude.ai and may differ for your account. Check you are signed in and on the right project page, then report the script version and status text in an issue |
 | “the RPC route failed (… 404, … 404)” on a scheduled-task chat | The RPC route's method names and shapes are unconfirmed. The exporter then falls back to the copy buttons (no thinking or tool detail); scroll so every message has loaded and export again |
@@ -204,7 +204,7 @@ For a bug report, include the script version, browser, userscript manager, `/cha
 
 ## Roadmap
 
-The following are **proposals and known issues, not shipped capabilities**. Each has its own issue so scope, discussion, and progress stay separate.
+Each item has its own issue so scope, discussion, and progress stay separate. Items marked implemented or fixed have shipped; the rest are proposals, not shipped capabilities.
 
 ### Feature proposals
 
@@ -212,7 +212,7 @@ The following are **proposals and known issues, not shipped capabilities**. Each
 - [Export selected messages or a range from the active thread](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/23) (implemented: ⚙ → Select messages to export…, see Features)
 - [Offer an optional ZIP archive with accessible original attachments](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/24) (implemented as attachment text, see Features; original files are not downloaded)
 - [Add user-selected batch exports with progress and cancellation](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/25) (implemented: ⚙ → Batch export…, see Features)
-- [Add an offline regression suite for export fidelity and browser failures](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/26)
+- [Add an offline regression suite for export fidelity and browser failures](https://github.com/tyhallcsu/claude-ai-chat-exporter/issues/26) (implemented: `npm test`, see [Testing](#testing))
 
 ### Fixed in v2026.09.29.2
 
@@ -233,7 +233,7 @@ Start with an existing issue or [open a focused issue](https://github.com/tyhall
 
 Run `npm test` (Node 22+, no dependencies) for the offline regression suite, and `node --check claude-ai-chat-exporter.user.js` for a syntax check. CI runs both on every push and pull request.
 
-The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clipboard, DOM, timers and `GM_*` APIs, and uses synthetic fixtures in `test/fixtures/`. It makes no network requests and uses no real conversations. It covers owned and shared response shapes, flat and branched threads, all three formats, hostile-text escaping, attachment fences, preferences, clipboard failures, DOM-fallback timeouts and restoration, and the usage tracker. Known bugs are kept as `todo` tests with a note. It does not prove live Claude compatibility; see [Testing](#testing) for the browser harness.
+The suite loads the userscript in a Node `vm` context with stubbed `fetch`, clipboard, DOM, timers and `GM_*` APIs, and uses synthetic fixtures in `test/fixtures/`. It makes no network requests and uses no real conversations. It covers owned and shared response shapes, flat and branched threads, all three formats, hostile-text escaping, attachment fences, preferences, clipboard failures, DOM-fallback timeouts and restoration, and the usage tracker. Known bugs, when there are any, are kept as `todo` tests with a note (there are none at the moment). It does not prove live Claude compatibility; see [Testing](#testing) for the browser harness.
 
 ## Testing
 

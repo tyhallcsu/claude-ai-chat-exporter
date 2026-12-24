@@ -18,7 +18,7 @@ by [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall) · Source a
 - **Batch export.** **⚙ → Batch export…** lists your recent chats (or the project's) with checkboxes, a title filter and Select all / none, then exports the ones you pick.
 - **Preview, redaction and JSON fields.** **⚙ → Preview…** shows the export before you save it. Optionally redact emails, phone numbers, URLs and your own words or `/regex/`, and choose which fields JSON keeps. Redaction is best-effort, so read the preview before sharing.
 - **Copy instead of download.** Optionally puts the export on your clipboard.
-- **Scheduled-task chats.** If the normal API says 404, the script tries claude.ai's own read-only RPC route first (response shape not yet confirmed), then Claude's copy buttons.
+- **Scheduled-task chats.** If the normal API says 404 or 403, the script tries claude.ai's own read-only RPC route first (response shape not yet confirmed), then Claude's copy buttons.
 - **Fallback.** On your own chats, falls back to Claude's copy buttons if the API is unavailable.
 
 ## Usage
