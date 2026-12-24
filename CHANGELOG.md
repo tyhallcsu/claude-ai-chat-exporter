@@ -12,6 +12,8 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Fixed
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
+- The DOM fallback no longer drops a message whose copy times out. It stays in the thread as `*[message N could not be copied]*`, the status toast ends with "(N messages could not be copied)", Markdown gets a `Missed:` header line, and JSON gets `missed_messages` plus `"missed": true` on the message. The export still fails when every copy times out.
+- A chat API response that is 200 but not JSON (for example a bot-check page) is now reported as `200 non-JSON` in the fallback status, the no-copy-buttons error and batch errors, instead of plain "API unavailable".
 
 ## [2026.12.15.1] - 2026-12-15
 
