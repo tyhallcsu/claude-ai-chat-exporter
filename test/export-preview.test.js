@@ -309,6 +309,7 @@ test('#22 preview: redaction toggles re-render live and persist', async () => {
   assert.equal(p.mode.textContent, 'Redaction: emails');
   p.custom.value = 'bluebird\n/[/';
   p.custom.dispatch('input');
+  await new Promise((r) => setTimeout(r, 300)); // typing is debounced (250 ms)
   assert.ok(!/bluebird/i.test(p.text.value));
   assert.equal(p.env.store.get('redactCustom'), 'bluebird\n/[/');
   assert.equal(p.mode.textContent, 'Redaction: emails, custom (1) · Skipped invalid pattern: /[/');

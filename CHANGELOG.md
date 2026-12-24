@@ -10,6 +10,10 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
 
 ### Fixed
+- Error messages (export, preview, selection, batch and project export failures) now stay on screen until you close them with their labelled × button, and screen readers announce them as alerts (`role="alert"`). Success and progress messages still go away on their own.
+- The Alt+Shift+E shortcut also matches the physical E key (`e.code === 'KeyE'`), so Option+Shift+E works on macOS, where that key types `´`.
+- The export preview waits for a pause in typing (250 ms) before re-rendering custom redaction patterns, and shows at most the first 200,000 characters of a large export with a note; the size, Download and Copy still use the whole export.
+- Only one of the options panel, Select, Batch and Preview dialogs is open at a time, so one Escape closes the open one. Closing a dialog returns focus to the control that opened it (or the ⚙ button when that control is gone), and the ⚙ button reports `aria-expanded`.
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 
