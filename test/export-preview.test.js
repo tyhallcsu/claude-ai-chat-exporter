@@ -104,13 +104,13 @@ test('#22 defaults: a full export download matches the golden JSON', async () =>
 test('#22 redactText: emails, phones, URLs; ids and dates untouched', () => {
   const { api } = load();
   const rules = (p) => api.redactionRules({ redactEmails: false, redactPhones: false, redactUrls: false, redactCustom: '', ...p });
-  const s = 'a.b+c@mail.example.com, (555) 010-0199, +1 555.010.0142, 5552100100, see https://example.com/x?y=1. and www.example.org';
+  const s = 'a.b+c@mail.example.com, (555) 010-0199, +1 555.010.0142, 5550100100, see https://example.com/x?y=1. and www.example.org';
   assert.equal(api.redactText(s, rules({ redactEmails: true })),
-    '[redacted], (555) 010-0199, +1 555.010.0142, 5552100100, see https://example.com/x?y=1. and www.example.org');
+    '[redacted], (555) 010-0199, +1 555.010.0142, 5550100100, see https://example.com/x?y=1. and www.example.org');
   assert.equal(api.redactText(s, rules({ redactPhones: true })),
     'a.b+c@mail.example.com, [redacted], [redacted], [redacted], see https://example.com/x?y=1. and www.example.org');
   assert.equal(api.redactText(s, rules({ redactUrls: true })),
-    'a.b+c@mail.example.com, (555) 010-0199, +1 555.010.0142, 5552100100, see [redacted]. and [redacted]');
+    'a.b+c@mail.example.com, (555) 010-0199, +1 555.010.0142, 5550100100, see [redacted]. and [redacted]');
   // Dates, times and uuid segments are not phone numbers.
   const keep = '2030-01-01T10:00:00Z 00000000-0000-4000-8000-000000005550 v2026.12.10.1 1,234,567';
   assert.equal(api.redactText(keep, rules({ redactPhones: true })), keep);
