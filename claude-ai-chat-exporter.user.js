@@ -2023,6 +2023,7 @@ ${rows}
 }
 #tyhallcsu-claude-exporter-status[data-state="success"] { background: var(--tce-ok); }
 #tyhallcsu-claude-exporter-status[data-state="error"] { background: var(--tce-err); }
+#tyhallcsu-claude-exporter-status .tce-dismiss { padding: 0 7px; font-size: 14px; line-height: 1.3; }
 #tyhallcsu-claude-exporter-status .tce-cancel { margin-left: 10px; padding: 2px 8px; font: inherit; color: inherit; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.6); border-radius: 6px; cursor: pointer; }
 #tyhallcsu-claude-exporter-panel .tce-project { width: 100%; margin: 2px 0 6px; padding: 6px 8px; font: inherit; font-size: 12px; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 6px; cursor: pointer; }
 @keyframes tce-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -2045,7 +2046,7 @@ ${rows}
 
   const EXPORT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>';
 
-  const ui = { exportBtn: null, exportLabel: null, closePanel: null, closeSelect: null, usageBox: null };
+  const ui = { exportBtn: null, exportLabel: null, gear: null, closePanel: null, closeSelect: null, usageBox: null };
 
   function ensureStyles() {
     if (document.getElementById(IDS.style)) return;
@@ -2068,6 +2069,8 @@ ${rows}
   }
 
   function createStatus() {
+    // A new status replaces an error the user hasn't dismissed yet.
+    for (let old; (old = document.getElementById(IDS.status)) && old.getAttribute('data-state') === 'error';) old.remove();
     const status = document.createElement('div');
     status.id = IDS.status;
     status.setAttribute('role', 'status');
@@ -2079,6 +2082,33 @@ ${rows}
 
   function setStatusState(status, state) {
     status.setAttribute('data-state', state);
+    if (state === 'error') {
+      status.setAttribute('role', 'alert');
+      status.setAttribute('aria-live', 'assertive');
+    }
+  }
+
+  // Success and progress messages go away after ms. Errors stay until the
+  // close button is pressed, so the detail can be read.
+  function settleStatus(status, ms) {
+    if (status.getAttribute('data-state') !== 'error') { setTimeout(() => status.remove(), ms); return; }
+    const dismiss = el('button', { type: 'button', className: 'tce-cancel tce-dismiss', textContent: '×', title: 'Dismiss' },
+      { 'aria-label': 'Dismiss error message' });
+    dismiss.addEventListener('click', () => status.remove());
+    status.append(dismiss);
+  }
+
+  // One panel or dialog at a time: opening one closes the others.
+  function closeOthers(keep) {
+    for (const k of ['closePanel', 'closeSelect', 'closeBatch', 'closePreview']) if (k !== keep) ui[k]?.(false);
+  }
+
+  // Focus goes back to the control that opened a dialog, or to the gear when
+  // that control is gone (the panel's buttons close the panel first).
+  function focusOpener(opener) {
+    const back = opener && opener !== document.body && opener.isConnected ? opener
+      : ui.gear ?? document.getElementById(IDS.button)?.querySelector('.tce-gear');
+    back?.focus();
   }
 
   function setExportingUI(busy) {
@@ -2102,9 +2132,10 @@ ${rows}
     main.addEventListener('click', () => void startExport());
 
     const gear = el('button', { type: 'button', className: 'tce-fab tce-gear', textContent: '⚙', title: 'Export options' },
-      { 'aria-label': 'Export options', 'aria-haspopup': 'dialog', 'aria-controls': IDS.panel });
+      { 'aria-label': 'Export options', 'aria-haspopup': 'dialog', 'aria-controls': IDS.panel, 'aria-expanded': 'false' });
     gear.addEventListener('click', () => togglePanel());
 
+    ui.gear = gear;
     ui.exportBtn = main;
     ui.exportLabel = label;
     setExportingUI(STATE.isExporting);
@@ -2121,6 +2152,7 @@ ${rows}
       return;
     }
     ensureStyles();
+    closeOthers('closePanel');
 
     const panel = el('div', { id: IDS.panel }, {
       role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'tyhallcsu-claude-exporter-title',
@@ -2248,6 +2280,7 @@ ${rows}
       panel.remove();
       ui.closePanel = null;
       ui.usageBox = null;
+      ui.gear?.setAttribute('aria-expanded', 'false');
       if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-gear')?.focus();
     }
     closeBtn.addEventListener('click', () => close(true));
@@ -2256,6 +2289,7 @@ ${rows}
     ui.closePanel = () => close(false);
 
     document.body.appendChild(panel);
+    ui.gear?.setAttribute('aria-expanded', 'true');
     (segBtns.find((b) => b.tabIndex === 0) || closeBtn).focus();
   }
 
@@ -2278,7 +2312,7 @@ ${rows}
       setStatusState(statusDiv, 'error');
       statusDiv.textContent = `Export failed: ${error.message}`;
       notify(`Export failed: ${error.message}`);
-      setTimeout(() => statusDiv.remove(), 3500);
+      settleStatus(statusDiv, 3500);
       return;
     } finally {
       STATE.isExporting = false;
@@ -2289,6 +2323,8 @@ ${rows}
 
   function buildSelectDialog({ data, thread, url, title: chatTitle }) {
     ensureStyles();
+    const opener = document.activeElement;
+    closeOthers('closeSelect');
     const total = thread.length;
     const selected = new Set(thread.map((_, i) => i));
 
@@ -2369,7 +2405,7 @@ ${rows}
       document.removeEventListener('keydown', onKey, true);
       dlg.remove();
       ui.closeSelect = null;
-      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-fab')?.focus();
+      if (restoreFocus) focusOpener(opener);
     }
     document.addEventListener('keydown', onKey, true);
     ui.closeSelect = close;
@@ -2387,6 +2423,8 @@ ${rows}
   const BATCH_STYLE_ID = 'tyhallcsu-claude-exporter-batch-style';
   const B = `#${BATCH_ID}`;
   const PREVIEW_ID = 'tyhallcsu-claude-exporter-preview';
+  const PREVIEW_MAX_CHARS = 200000;
+  const PREVIEW_DEBOUNCE_MS = 250;
   const P = `#${PREVIEW_ID}`;
   // Shared by the batch and preview dialogs; the selector is our own constant.
   const dialogCss = (B) => `
@@ -2479,7 +2517,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       setStatusState(statusDiv, 'error');
       statusDiv.textContent = `Batch export failed: ${error.message}`;
       notify(`Batch export failed: ${error.message}`);
-      setTimeout(() => statusDiv.remove(), 3500);
+      settleStatus(statusDiv, 3500);
       return;
     } finally {
       STATE.isExporting = false;
@@ -2490,6 +2528,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
   function buildBatchDialog({ chats, projectId, label }) {
     ensureBatchStyles();
+    const opener = document.activeElement;
+    closeOthers('closeBatch');
     const total = chats.length;
     const selected = new Set();
     let shown = chats.map((_, i) => i);
@@ -2578,7 +2618,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       document.removeEventListener('keydown', onKey, true);
       dlg.remove();
       ui.closeBatch = null;
-      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-gear')?.focus();
+      if (restoreFocus) focusOpener(opener);
     }
     document.addEventListener('keydown', onKey, true);
     ui.closeBatch = close;
@@ -2625,7 +2665,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       setStatusState(statusDiv, 'error');
       statusDiv.textContent = `Preview failed: ${error.message}`;
       notify(`Preview failed: ${error.message}`);
-      setTimeout(() => statusDiv.remove(), 3500);
+      settleStatus(statusDiv, 3500);
       return;
     } finally {
       STATE.isExporting = false;
@@ -2636,6 +2676,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
   function buildPreviewDialog({ data, thread, url, title: chatTitle, source }) {
     ensureBatchStyles();
+    const opener = document.activeElement;
+    closeOthers('closePreview');
     const dlg = el('div', { id: PREVIEW_ID }, {
       role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': `${PREVIEW_ID}-title`,
     });
@@ -2668,7 +2710,13 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       ...REDACT_PATTERNS.map(([key, label]) => check(label[0].toUpperCase() + label.slice(1), prefs[key], (v) => savePref(key, v))));
     const custom = el('textarea', { className: 'tce-custom', value: prefs.redactCustom || '', rows: 2, spellcheck: false,
       placeholder: 'Custom words, or /regex/flags, one per line' }, { 'aria-label': 'Custom words or regular expressions to redact, one per line' });
-    custom.addEventListener('input', () => { savePref('redactCustom', String(custom.value ?? '')); render(); });
+    // Typing re-renders once it pauses; the whole chat is redacted each time.
+    let renderTimer = null;
+    custom.addEventListener('input', () => {
+      savePref('redactCustom', String(custom.value ?? ''));
+      clearTimeout(renderTimer);
+      renderTimer = setTimeout(render, PREVIEW_DEBOUNCE_MS);
+    });
     redact.append(custom);
 
     const fields = el('fieldset');
@@ -2688,16 +2736,26 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
     // Same steps as startExport, so the preview is the file (bar the export time).
     function render() {
+      clearTimeout(renderTimer);
+      renderTimer = null;
       const format = fmtSelect.value || prefs.format;
       const rules = redactionRules();
       const missed = thread.filter((m) => m.missed).length;
       const prepared = prepareExport(thread, { title: chatTitle, url, ...(missed ? { missed } : {}) }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
-      text.value = content;
+      // A multi-MB textarea is slow to lay out, so only the start is shown.
+      // Download and Copy render the full export again.
+      let shown = content;
+      if (content.length > PREVIEW_MAX_CHARS) {
+        const cut = PREVIEW_MAX_CHARS - (/[\uD800-\uDBFF]/.test(content[PREVIEW_MAX_CHARS - 1]) ? 1 : 0);
+        shown = content.slice(0, cut);
+      }
+      text.value = shown;
       const name = FORMATS.find((f) => f.value === format)?.label ?? format;
       const n = thread.length;
       info.textContent = `${name} · ${n} message${n === 1 ? '' : 's'} · ${formatBytes(utf8(content).length)}` +
-        (source ? ` · source: ${source}` : '') + (missed ? ` · ${missedText(missed)}` : '');
+        (source ? ` · source: ${source}` : '') + (missed ? ` · ${missedText(missed)}` : '') +
+        (shown === content ? '' : ` · preview truncated to the first ${formatBytes(utf8(shown).length)}; Download and Copy export everything`);
       const omit = (prefs.jsonOmit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k));
       mode.textContent = [
         rules.labels.length ? `Redaction: ${rules.labels.join(', ')}` : 'Redaction: off',
@@ -2721,10 +2779,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       if (e.key === 'Escape') { e.stopPropagation(); close(true); }
     };
     function close(restoreFocus) {
+      clearTimeout(renderTimer);
       document.removeEventListener('keydown', onKey, true);
       dlg.remove();
       ui.closePreview = null;
-      if (restoreFocus) document.getElementById(IDS.button)?.querySelector('.tce-gear')?.focus();
+      if (restoreFocus) focusOpener(opener);
     }
     document.addEventListener('keydown', onKey, true);
     ui.closePreview = close;
@@ -3005,7 +3064,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       cancelBtn.remove();
       STATE.isExporting = false;
       setExportingUI(false);
-      setTimeout(() => statusDiv.remove(), 8000);
+      settleStatus(statusDiv, 8000);
     }
     return manifest;
   }
@@ -3097,7 +3156,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     } finally {
       STATE.isExporting = false;
       setExportingUI(false);
-      setTimeout(() => statusDiv.remove(), 3500);
+      settleStatus(statusDiv, 3500);
     }
   }
 
@@ -3120,7 +3179,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     }
 
     window.addEventListener('keydown', (e) => {
-      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e')) {
+      // e.code too: on macOS Option+Shift+E types '´', so e.key isn't 'E'.
+      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e' || e.code === 'KeyE')) {
         e.preventDefault();
         void startExport();
       }
