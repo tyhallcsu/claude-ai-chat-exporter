@@ -14,6 +14,9 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - File names cut at 120 characters no longer end in half an emoji (a lone surrogate that showed up as a broken character in ZIP entry and download names).
 - A ZIP with more than 65535 files now fails with a clear error instead of writing a wrapped file count.
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
+- Project export says when its chat list is incomplete. A failed later page of `conversations_v2`, or the 40-page (2000-chat) cap, used to export what was read as if it were the whole project. The manifest now has `"incomplete": true` and an `incomplete_reason`, and the status ends in the error state with the reason.
+- Batch and project exports back off when the RPC route is throttled: a REST 404 followed by an RPC 429 now counts as a 429, so the existing retry limits apply.
+- Chats with branches and no current leaf pick the same branch every time when timestamps are missing or invalid: the latest valid `created_at` wins, then the highest message index.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 
 ## [2026.12.15.1] - 2026-12-15

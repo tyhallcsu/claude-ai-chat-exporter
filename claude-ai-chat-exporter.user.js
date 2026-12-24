@@ -609,17 +609,19 @@
       try { return await res.json(); } catch { failures.push(`${label} non-JSON`); return null; }
     };
     // Reads limit/offset pages until a short page or has_more: false. Null
-    // when the first page fails; a later failure keeps what was read.
+    // when the first page fails; a later failure, or the page cap, keeps what
+    // was read and sets out.incomplete and out.incompleteReason.
     const paged = async (url, label) => {
       const out = [];
+      const partial = (reason) => Object.assign(out, { incomplete: true, incompleteReason: reason });
       for (let page = 0; page < PROJECT_MAX_PAGES; page++) {
         const json = await get(`${url}?limit=${PROJECT_PAGE_SIZE}&offset=${page * PROJECT_PAGE_SIZE}`, label);
-        if (!json) return page === 0 ? null : out;
+        if (!json) return page === 0 ? null : partial(`${failures.at(-1)} on page ${page + 1}`);
         const entries = projectChatEntries(json);
         out.push(...keep(entries));
-        if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) break;
+        if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) return out;
       }
-      return out;
+      return partial(`stopped at the ${PROJECT_MAX_PAGES}-page limit (${PROJECT_MAX_PAGES * PROJECT_PAGE_SIZE} chats)`);
     };
     return { failures, keep, get, paged };
   }
@@ -655,6 +657,7 @@
 
   // Fetches one chat for a batch export. Throws (with .status) when neither
   // the REST nor the RPC route gives messages; the batch runner records it.
+  // An RPC 429 after a REST 404 throws status 429, so the runner backs off.
   async function fetchProjectChat(conversationId) {
     STATE.chatApiStatus = null;
     STATE.rpcFailures = [];
@@ -663,7 +666,8 @@
     const status = STATE.chatApiStatus;
     const rpc = STATE.rpcFailures.length ? `; RPC: ${STATE.rpcFailures.join(', ')}` : '';
     const err = new Error(status ? `API returned ${status}${rpc}` : `No messages returned${rpc}`);
-    err.status = status;
+    const throttled = STATE.rpcFailures.some((f) => /^\S+ 429(?: |$)/.test(f));
+    err.status = throttled ? 429 : status;
     throw err;
   }
 
@@ -1022,12 +1026,18 @@
     return ordered.reverse();
   }
 
+  // The latest valid created_at wins; missing or invalid ones sort last, and
+  // ties go to the highest index, so the pick doesn't depend on array order.
   function findLeafByLatest(messages) {
     const parented = new Set(
       messages.map((m) => m.parent_message_uuid).filter(Boolean),
     );
     const leaves = messages.filter((m) => !parented.has(m.uuid));
-    leaves.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    const time = (m) => {
+      const t = m.created_at == null || m.created_at === '' ? NaN : new Date(m.created_at).getTime();
+      return Number.isNaN(t) ? -Infinity : t;
+    };
+    leaves.sort((a, b) => (time(b) - time(a)) || ((b.index ?? 0) - (a.index ?? 0)));
     return leaves[0]?.uuid ?? messages[messages.length - 1]?.uuid;
   }
 
@@ -2792,6 +2802,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         chats = await listProjectChats(orgId, projectId);
         if (!chats.length) throw new Error('This project has no chats to export.');
       }
+      const listGap = chats.incomplete ? chats.incompleteReason : null;
       if (!chats.length) throw new Error('No chats selected.');
       const stamp = datestamp();
       const total = chats.length;
@@ -2843,6 +2854,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         exported,
         failed,
         cancelled,
+        ...(listGap ? { incomplete: true, incomplete_reason: listGap } : {}),
         ...(rules.patterns.length ? { redaction: rules.labels } : {}),
         chats: chats.map((chat, i) => {
           const r = results[i];
@@ -2866,8 +2878,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
       const summary = `Exported ${exported} of ${total} chats` +
         (failed ? `, ${failed} failed` : '') + (cancelled ? ', cancelled' : '') +
+        (listGap ? `; the chat list is incomplete (${listGap})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
-      setStatusState(statusDiv, failed || cancelled ? 'error' : 'success');
+      setStatusState(statusDiv, failed || cancelled || listGap ? 'error' : 'success');
       text.textContent = summary;
       notify(summary);
       void refreshUsage();
