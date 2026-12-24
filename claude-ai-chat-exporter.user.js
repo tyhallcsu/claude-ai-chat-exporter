@@ -1118,6 +1118,21 @@
     return `${marker}${lang}\n${body}\n${marker}`;
   }
 
+  // Inline code span that survives backticks in the value (a longer run, padded
+  // when the value starts or ends with a backtick, as CommonMark strips one space).
+  function inlineCode(value) {
+    const s = String(value).replace(/\s*\n\s*/g, ' ');
+    const runs = s.match(/`+/g) ?? [];
+    const marker = '`'.repeat(Math.max(1, ...runs.map((r) => r.length + 1)));
+    const pad = /^`|`$/.test(s) ? ' ' : '';
+    return `${marker}${pad}${s}${pad}${marker}`;
+  }
+
+  // Backslash-escapes Markdown emphasis, code and link punctuation in plain text.
+  function escapeMarkdownInline(value) {
+    return String(value).replace(/[\\`*_[\]~]/g, '\\$&');
+  }
+
   function stringifyToolInput(input) {
     if (input == null) return '';
     try { return JSON.stringify(input, null, 2); } catch { return String(input); }
@@ -1127,7 +1142,12 @@
     if (result == null) return '';
     if (typeof result === 'string') return result;
     if (Array.isArray(result)) {
-      return result.map((p) => p?.text ?? stringifyToolInput(p)).join('\n').trim();
+      return result.map((p) => {
+        // Base64 payloads (tool screenshots, files) are unreadable here; JSON keeps them.
+        if (p?.type === 'image') return '[image]';
+        if (p?.source?.type === 'base64') return `[${p.type ?? 'file'} data omitted]`;
+        return p?.text ?? stringifyToolInput(p);
+      }).join('\n').trim();
     }
     return stringifyToolInput(result);
   }
@@ -1148,7 +1168,7 @@
       } else if (type === 'tool_use' && prefs.includeToolUse) {
         const name = p.name ?? 'tool';
         const input = stringifyToolInput(p.input);
-        out.push(`**→ tool_use: \`${name}\`**\n\n${fence(input, 'json')}`);
+        out.push(`**→ tool_use: ${inlineCode(name)}**\n\n${fence(input, 'json')}`);
       } else if (type === 'tool_result' && prefs.includeToolUse) {
         const body = toolResultText(p.content ?? p.text);
         if (body) out.push(`**← tool_result${p.is_error ? ' (error)' : ''}**\n\n${fence(body)}`);
@@ -1160,7 +1180,7 @@
     if (prefs.includeAttachments) {
       const atts = [...(msg.attachments ?? []), ...(msg.files_v2 ?? [])];
       for (const att of atts) {
-        const name = att.file_name ?? att.name ?? 'attachment';
+        const name = escapeMarkdownInline(att.file_name ?? att.name ?? 'attachment');
         const content = att.extracted_content ?? att.content ?? '';
         if (content) {
           out.push(`**📎 attachment: ${name}**\n\n${fence(content)}`);
@@ -1395,14 +1415,36 @@
   // Minimal md→html: fenced code + paragraphs. Code blocks become placeholder
   // tokens first so blank lines inside them survive the paragraph split; all
   // remaining text goes through escapeHtml.
+  // Fences are tokenized line by line in one pass: an opener is a backtick run
+  // (3+) plus a backtick-free info string, its closer is the next line equal to
+  // that run (with at least one line between); an opener with no closer is text.
   function markdownToHtml(md) {
     const blocks = [];
-    const tokenized = String(md).replace(/\u0000/g, '')
-      .replace(/(^|\n)(`{3,})([^\n`]*)\n([\s\S]*?)\n\2(?=\n|$)/g, (_, lead, _f, lang, code) => {
-        blocks.push(`<pre class="code" data-lang="${escapeHtml(lang.trim())}"><code>${escapeHtml(code)}</code></pre>`);
-        return `${lead}\n\n\u0000CODE${blocks.length - 1}\u0000\n\n`;
-      });
-    return tokenized
+    const lines = String(md).replace(/\u0000/g, '').split('\n');
+    const closers = new Map(); // marker -> { at: line indexes equal to it, next }
+    lines.forEach((l, i) => {
+      if (!/^`{3,}$/.test(l)) return;
+      if (!closers.has(l)) closers.set(l, { at: [], next: 0 });
+      closers.get(l).at.push(i);
+    });
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^(`{3,})([^`]*)$/);
+      const c = m && closers.get(m[1]);
+      if (c) {
+        while (c.next < c.at.length && c.at[c.next] < i + 2) c.next++;
+        if (c.next < c.at.length) {
+          const end = c.at[c.next];
+          const code = lines.slice(i + 1, end).join('\n');
+          blocks.push(`<pre class="code" data-lang="${escapeHtml(m[2].trim())}"><code>${escapeHtml(code)}</code></pre>`);
+          out.push(`\n\n\u0000CODE${blocks.length - 1}\u0000\n\n`);
+          i = end;
+          continue;
+        }
+      }
+      out.push(lines[i]);
+    }
+    return out.join('\n')
       .split(/\n{2,}/)
       .filter((b) => b.trim())
       .map((b) => {
@@ -1412,12 +1454,59 @@
       .join('\n');
   }
 
+  function codeHtml(body, lang = '') {
+    return `<pre class="code" data-lang="${escapeHtml(lang)}"><code>${escapeHtml(body)}</code></pre>`;
+  }
+
+  // Same blocks and prefs as renderMessageToMarkdown, written as HTML so the
+  // export doesn't show the Markdown markup. Message text keeps markdownToHtml.
+  function renderMessageToHtml(msg) {
+    const parts = Array.isArray(msg.content) ? msg.content
+      : typeof msg.text === 'string' ? [{ type: 'text', text: msg.text }] : [];
+    const out = [];
+
+    for (const p of parts) {
+      const type = p?.type;
+
+      if (type === 'text' && p.text) {
+        out.push(markdownToHtml(p.text.trim()));
+      } else if (type === 'thinking' && prefs.includeThinking) {
+        const t = (p.thinking ?? p.text ?? '').trim();
+        if (t) out.push(`<blockquote class="thinking"><p class="label">Thinking</p>\n${markdownToHtml(t)}</blockquote>`);
+      } else if (type === 'tool_use' && prefs.includeToolUse) {
+        const name = escapeHtml(p.name ?? 'tool');
+        out.push(`<details class="tool"><summary>Tool use: <code>${name}</code></summary>\n${codeHtml(stringifyToolInput(p.input), 'json')}</details>`);
+      } else if (type === 'tool_result' && prefs.includeToolUse) {
+        const body = toolResultText(p.content ?? p.text);
+        const err = p.is_error ? ' error' : '';
+        if (body) out.push(`<details class="tool${err}"><summary>Tool result${err ? ' (error)' : ''}</summary>\n${codeHtml(body)}</details>`);
+      } else if (type === 'image') {
+        out.push('<p class="placeholder">[image]</p>');
+      }
+    }
+
+    if (prefs.includeAttachments) {
+      const atts = [...(msg.attachments ?? []), ...(msg.files_v2 ?? [])];
+      for (const att of atts) {
+        const label = `📎 Attachment: <code>${escapeHtml(att.file_name ?? att.name ?? 'attachment')}</code>`;
+        const content = att.extracted_content ?? att.content ?? '';
+        if (content) {
+          out.push(`<details class="attachment"><summary>${label}</summary>\n${codeHtml(content)}</details>`);
+        } else {
+          out.push(`<p class="attachment">${label}</p>`);
+        }
+      }
+    }
+
+    return out.filter(Boolean).join('\n');
+  }
+
   function buildHtml(thread, meta) {
     const rows = thread.map((msg) => {
       if (msg.omitted) return `<p class="omitted" role="note">${escapeHtml(omittedText(msg))}</p>`;
       const sender = msg.sender === 'human' ? 'Human' : 'Claude';
       const ts = prefs.includeTimestamps ? formatTimestamp(msg.created_at) : '';
-      const html = markdownToHtml(renderMessageToMarkdown(msg));
+      const html = renderMessageToHtml(msg);
       return `<section class="msg ${sender.toLowerCase()}">
   <header><span class="who">${escapeHtml(senderLabel(msg))}</span>${ts ? `<span class="ts">${escapeHtml(ts)}</span>` : ''}</header>
   <div class="body">${html}</div>
@@ -1439,6 +1528,11 @@
   .msg .ts { font-weight: 400; color: #888; font-size: 12px; }
   .msg p { margin: 0 0 .75rem; white-space: pre-wrap; }
   .omitted { margin: 0 0 1rem; padding: .4rem 1rem; border: 1px dashed color-mix(in srgb, currentColor 30%, transparent); border-radius: 8px; color: #888; font-style: italic; text-align: center; }
+  blockquote.thinking { margin: 0 0 .75rem; padding: .25rem 0 .25rem 1rem; border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent); color: color-mix(in srgb, currentColor 75%, transparent); }
+  blockquote.thinking .label, .msg .placeholder { font-style: italic; color: #888; }
+  details.tool, details.attachment { margin: 0 0 .75rem; }
+  details summary { cursor: pointer; font-weight: 600; }
+  details.tool.error summary { color: #c0392b; }
   pre.code { background: #0b1020; color: #d6deeb; padding: .9rem 1rem; border-radius: 8px; overflow-x: auto; font: 12.5px/1.5 ui-monospace,Menlo,monospace; }
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>

@@ -1,0 +1,227 @@
+'use strict';
+
+// Audit 2026-12-24 items 4, 5, 6 and 10: Markdown/HTML renderers.
+// Synthetic input only.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { load } = require('./helpers/harness');
+
+const B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+const html = (api, content, extra = {}) =>
+  api.buildHtml([{ sender: 'assistant', content, ...extra }], { title: 't', url: null });
+const body = (page) => page.match(/<div class="body">([\s\S]*?)<\/div>\n<\/section>/)[1];
+
+// ---------- item 6: one-pass fence tokenizer ----------
+
+// The pre-fix regex tokenizer, kept as the reference for byte-identical output.
+function referenceMarkdownToHtml(md, escapeHtml) {
+  const blocks = [];
+  const tokenized = String(md).replace(/\u0000/g, '')
+    .replace(/(^|\n)(`{3,})([^\n`]*)\n([\s\S]*?)\n\2(?=\n|$)/g, (_, lead, _f, lang, code) => {
+      blocks.push(`<pre class="code" data-lang="${escapeHtml(lang.trim())}"><code>${escapeHtml(code)}</code></pre>`);
+      return `${lead}\n\n\u0000CODE${blocks.length - 1}\u0000\n\n`;
+    });
+  return tokenized.split(/\n{2,}/).filter((b) => b.trim()).map((b) => {
+    const m = b.trim().match(/^\u0000CODE(\d+)\u0000$/);
+    return m ? blocks[Number(m[1])] : `<p>${escapeHtml(b).replace(/\n/g, '<br>')}</p>`;
+  }).join('\n');
+}
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+test('item 6: 20000 unclosed fence openers render in linear time', () => {
+  const { api } = load();
+  const md = '```js\nfoo\n'.repeat(20000);
+  // Best of three, so a busy test runner doesn't fail a linear implementation;
+  // the old regex took seconds here.
+  let out;
+  let ms = Infinity;
+  for (let k = 0; k < 3 && ms >= 200; k++) {
+    const t0 = process.hrtime.bigint();
+    out = api.markdownToHtml(md);
+    ms = Math.min(ms, Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  assert.ok(ms < 200, `took ${ms.toFixed(0)} ms`);
+  assert.ok(!out.includes('<pre'));
+  assert.ok(out.startsWith('<p>```js<br>foo<br>```js<br>'));
+});
+
+test('item 6: tokenizer output matches the old regex on fence edge cases', () => {
+  const { api } = load();
+  const cases = [
+    '', 'plain', '\nlead', '```\n```', '```\n\n```', '```\n```\nx\n```', '```js\na\n```',
+    '````\na\n```\nb\n````', '```\na\n````', '``` py \nx\n```\ny\n```\nz\n```',
+    '```a`b\nx\n```', '```\nx\n```\n```\ny\n```', 'a\n```\nx\n```b\n```', '```\r\nx\n```\r',
+    'p1\n\n\n```\n\nx\n\n```\n\np2', '\u0000CODE0\u0000\n```\nq\n```', '```\nunclosed\nmore',
+    '  ```\nindented\n```', '```\nx\n```\n', '\n\n```\nx\n```\n\n',
+  ];
+  for (const md of cases) assert.equal(api.markdownToHtml(md), referenceMarkdownToHtml(md, esc), JSON.stringify(md));
+});
+
+test('item 6: tokenizer output matches the old regex on random fence soup', () => {
+  const { api } = load();
+  const pieces = ['```', '````', '```js', '``` x', 'text', '', '`', 'a`b', '<b>&', '\u0000', ' ```'];
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let i = 0; i < 2000; i++) {
+    const lines = Array.from({ length: 1 + rand(12) }, () => pieces[rand(pieces.length)]);
+    const md = lines.join('\n');
+    assert.equal(api.markdownToHtml(md), referenceMarkdownToHtml(md, esc), JSON.stringify(md));
+  }
+});
+
+// ---------- item 4: base64 in tool results ----------
+
+const IMAGE_RESULT = {
+  type: 'tool_result',
+  content: [
+    { type: 'text', text: 'screenshot taken' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: B64 } },
+    { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: B64 } },
+  ],
+};
+
+test('item 4: base64 items in a tool result become placeholders in Markdown', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [IMAGE_RESULT] });
+  assert.ok(!md.includes(B64), md);
+  assert.ok(!md.includes('"data"'), md);
+  assert.match(md, /screenshot taken\n\[image\]\n\[document data omitted\]/);
+});
+
+test('item 4: base64 items in a tool result become placeholders in HTML', () => {
+  const { api } = load();
+  const page = html(api, [IMAGE_RESULT]);
+  assert.ok(!page.includes(B64));
+  assert.match(page, /screenshot taken\n\[image\]/);
+});
+
+test('item 4: an image item without base64 data is still a placeholder; JSON keeps the raw data', async () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [{ type: 'tool_result', content: [{ type: 'image', file_uuid: 'f1' }] }] });
+  assert.equal(md, '**← tool_result**\n\n```\n[image]\n```');
+  const doc = api.buildJson([{ sender: 'assistant', content: [IMAGE_RESULT] }], { title: 't' });
+  assert.ok(JSON.stringify(doc).includes(B64));
+});
+
+// ---------- item 10: names cannot break the Markdown ----------
+
+test('item 10: tool names with backticks get a longer code span', () => {
+  const { api } = load();
+  const md = (name) => api.renderMessageToMarkdown({ content: [{ type: 'tool_use', name, input: {} }] }).split('\n')[0];
+  assert.equal(md('calc'), '**→ tool_use: `calc`**');
+  assert.equal(md(undefined), '**→ tool_use: `tool`**');
+  assert.equal(md('a`b'), '**→ tool_use: ``a`b``**');
+  assert.equal(md('``x``'), '**→ tool_use: ``` ``x`` ```**');
+  assert.equal(md('`edge'), '**→ tool_use: `` `edge ``**');
+  assert.equal(md('two\nlines'), '**→ tool_use: `two lines`**');
+});
+
+test('item 10: attachment names have Markdown punctuation escaped', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({
+    content: [],
+    attachments: [{ file_name: 'notes*v2*.md' }, { file_name: '_a_ [b](c) `d` ~e~ \\f.txt', extracted_content: 'x' }],
+  });
+  assert.match(md, /^\*\*📎 attachment: notes\\\*v2\\\*\.md\*\*$/m);
+  assert.match(md, /^\*\*📎 attachment: \\_a\\_ \\\[b\\\]\(c\) \\`d\\` \\~e\\~ \\\\f\.txt\*\*$/m);
+  assert.equal(api.renderMessageToMarkdown({ content: [], attachments: [{ file_name: 'notes.md' }] }),
+    '**📎 attachment: notes.md**');
+});
+
+// ---------- item 5: HTML renders blocks as HTML ----------
+
+const ALL_BLOCKS = [
+  { type: 'thinking', thinking: 'Weighing **options**.\nSecond `line`.' },
+  { type: 'tool_use', name: 'calc', input: { expr: '1+1' } },
+  { type: 'tool_result', content: [{ type: 'text', text: '2' }] },
+  { type: 'tool_result', is_error: true, content: 'boom' },
+  { type: 'image' },
+  { type: 'text', text: 'Answer: 2' },
+];
+const ALL_ATTS = { attachments: [{ file_name: 'notes.md', extracted_content: '# Notes' }], files_v2: [{ file_name: 'pic.png' }] };
+
+test('item 5: golden HTML for a message with every block type', () => {
+  const { api } = load();
+  assert.equal(body(html(api, ALL_BLOCKS, ALL_ATTS)), [
+    '<blockquote class="thinking"><p class="label">Thinking</p>\n<p>Weighing **options**.<br>Second `line`.</p></blockquote>',
+    '<details class="tool"><summary>Tool use: <code>calc</code></summary>\n<pre class="code" data-lang="json"><code>{\n  &quot;expr&quot;: &quot;1+1&quot;\n}</code></pre></details>',
+    '<details class="tool"><summary>Tool result</summary>\n<pre class="code" data-lang=""><code>2</code></pre></details>',
+    '<details class="tool error"><summary>Tool result (error)</summary>\n<pre class="code" data-lang=""><code>boom</code></pre></details>',
+    '<p class="placeholder">[image]</p>',
+    '<p>Answer: 2</p>',
+    '<details class="attachment"><summary>📎 Attachment: <code>notes.md</code></summary>\n<pre class="code" data-lang=""><code># Notes</code></pre></details>',
+    '<p class="attachment">📎 Attachment: <code>pic.png</code></p>',
+  ].join('\n'));
+});
+
+test('item 5: no exporter Markdown markup leaks into HTML', () => {
+  const { api } = load();
+  const page = html(api, ALL_BLOCKS.filter((b) => b.type !== 'thinking'), ALL_ATTS);
+  assert.ok(!page.includes('**'), page);
+  assert.ok(!page.includes('*[image]*'));
+  assert.ok(!/&gt; /.test(body(page)));
+});
+
+test('item 5: prefs still gate thinking, tools and attachments in HTML', () => {
+  const { api } = load({ gmStore: { includeThinking: false, includeToolUse: false, includeAttachments: false } });
+  assert.equal(body(html(api, ALL_BLOCKS, ALL_ATTS)), '<p class="placeholder">[image]</p>\n<p>Answer: 2</p>');
+});
+
+test('item 5: message text keeps the minimal fence + paragraph rendering', () => {
+  const { api } = load();
+  const text = 'a **b** <i>\n```js\nx\n```';
+  assert.equal(body(html(api, [{ type: 'text', text }])), api.markdownToHtml(text));
+});
+
+const HOSTILE = '<script>alert(1)</script><img src=x onerror=alert(2)>"\'&</code></pre></details></summary>';
+const HOSTILE_RE = /<script|<img|<\/code><\/pre><\/details><\/summary>/;
+
+const hostileCases = {
+  thinking: [{ type: 'thinking', thinking: HOSTILE }],
+  'thinking via text': [{ type: 'thinking', text: HOSTILE }],
+  'tool_use name': [{ type: 'tool_use', name: HOSTILE, input: {} }],
+  'tool_use input': [{ type: 'tool_use', name: 't', input: { [HOSTILE]: HOSTILE } }],
+  'tool_result string': [{ type: 'tool_result', content: HOSTILE }],
+  'tool_result array': [{ type: 'tool_result', content: [{ type: 'text', text: HOSTILE }, { type: HOSTILE, source: { type: 'base64', data: 'x' } }] }],
+  'tool_result is_error': [{ type: 'tool_result', is_error: HOSTILE, content: HOSTILE }],
+  image: [{ type: 'image', alt: HOSTILE, source: { type: 'url', url: HOSTILE } }],
+  text: [{ type: 'text', text: `${HOSTILE}\n\`\`\`${HOSTILE}\n${HOSTILE}\n\`\`\`` }],
+};
+for (const [name, content] of Object.entries(hostileCases)) {
+  test(`item 5: hostile ${name} stays escaped in HTML`, () => {
+    const { api } = load();
+    const b = body(html(api, content));
+    assert.ok(b.length > 0, name);
+    assert.doesNotMatch(b, HOSTILE_RE);
+    if (name !== 'image') assert.match(b, /&lt;script&gt;/);
+  });
+}
+
+test('item 5: hostile attachment names and content stay escaped in HTML', () => {
+  const { api } = load();
+  const b = body(html(api, [], {
+    attachments: [{ file_name: HOSTILE, extracted_content: HOSTILE }],
+    files_v2: [{ name: HOSTILE }],
+  }));
+  assert.doesNotMatch(b, HOSTILE_RE);
+  assert.equal(b.match(/&lt;script&gt;/g).length, 3);
+});
+
+test('item 5: owned-chat HTML export has no raw Markdown markup', async () => {
+  const { load: _l, fixture, jsonRes } = require('./helpers/harness');
+  const owned = fixture('owned-branched.json');
+  const env = _l({
+    pathname: `/chat/${owned.uuid}`,
+    fetch: async (url) => (url.endsWith('/usage') ? jsonRes(500, {}) : jsonRes(200, structuredClone(owned))),
+  });
+  await env.api.startExport('html');
+  const page = env.blobs[0].parts.join('');
+  assert.ok(!page.includes('**'));
+  assert.match(page, /<blockquote class="thinking">/);
+  assert.match(page, /<details class="tool error"><summary>Tool result \(error\)<\/summary>/);
+  assert.match(page, /blockquote\.thinking \{/);
+  assert.doesNotMatch(page, /<script/i);
+});

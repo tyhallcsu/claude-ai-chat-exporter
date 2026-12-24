@@ -9,10 +9,16 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Added
 - `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
 
+### Changed
+- HTML export renders thinking as a styled quote, tool calls, tool results and attachments as collapsible `<details>` blocks, and images as a placeholder, instead of showing the exporter's own Markdown markup (`**`, `>`, backticks). Every value stays HTML-escaped; message text keeps the minimal paragraph and code-fence rendering.
+
 ### Fixed
 - Phone redaction no longer eats decimals (`3.1415926535`) and unix timestamps (`1735084800`): a bare digit run after a decimal point is left alone, and a bare 10-digit run is redacted only when its area code starts with 2-9. Numbers with separators, 11-digit numbers with a leading `1`, and every number in a comma-separated list are redacted as before.
 - File names cut at 120 characters no longer end in half an emoji (a lone surrogate that showed up as a broken character in ZIP entry and download names).
 - A ZIP with more than 65535 files now fails with a clear error instead of writing a wrapped file count.
+- Base64 images and files inside tool results are no longer dumped into Markdown and HTML: they render as `[image]` or `[<type> data omitted]`. JSON still keeps the raw data.
+- HTML rendering no longer slows down quadratically on messages with many unclosed code fences: fences are tokenized line by line in one pass (20,000 unclosed openers now render in milliseconds). Output for every other input is unchanged.
+- Tool names with backticks and attachment names with `*`, `_`, backticks, brackets or `~` no longer break the Markdown: tool names get a longer code span and attachment names have Markdown punctuation escaped.
 - Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - Project export says when its chat list is incomplete. A failed later page of `conversations_v2`, or the 40-page (2000-chat) cap, used to export what was read as if it were the whole project. The manifest now has `"incomplete": true` and an `incomplete_reason`, and the status ends in the error state with the reason.
 - Batch and project exports back off when the RPC route is throttled: a REST 404 followed by an RPC 429 now counts as a 429, so the existing retry limits apply.
