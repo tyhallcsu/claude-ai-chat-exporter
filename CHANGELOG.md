@@ -9,9 +9,14 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Added
 - `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
 - Browser end-to-end tests for HTML export, the keyboard shortcut (including the key event macOS sends for Option+Shift+E), shared chats and the copy-button fallback. `E2E_CHANNEL=chrome` runs the suite in an installed Google Chrome. Userscript unchanged.
+- Browser end-to-end tests for failure paths: an error toast that stays until closed, Cancel during a project export, a 429 then 200 in a batch export, and focus returning to ⚙ after Escape. Userscript unchanged.
+- Markdown and HTML exports list the sources cited in a message's text under it as **Sources** (links only for `http`/`https` URLs), and a tool-result item keeps its title and URL. The live citation shape is unconfirmed.
 
 ### Changed
 - HTML export renders thinking as a styled quote, tool calls, tool results and attachments as collapsible `<details>` blocks, and images as a placeholder, instead of showing the exporter's own Markdown markup (`**`, `>`, backticks). Every value stays HTML-escaped; message text keeps the minimal paragraph and code-fence rendering.
+- Markdown and HTML show artifact code and other multi-line tool input fields as their own code blocks, with a language when the input names one, instead of one long JSON string. Single-line inputs and JSON exports are unchanged, and **Include tool use / results** still hides artifacts. The live artifact input shape is unconfirmed.
+- A single export of a chat retries the conversation API once, about 3 s later, after a 429 (also an RPC 429 after a REST 403/404), a 5xx or a network error, before using the copy buttons. Other 401, 403 and 404 answers are not retried. If the page has moved to another chat by then, the export stops with an error instead of copying the other chat's messages.
+- An export made through the copy-button fallback is labelled: the status ends in `(copy-button fallback: no thinking, tools, attachments or timestamps)`, Markdown gets a `Read from:` header line, the HTML header a note, and JSON an `extraction` field.
 
 ### Fixed
 - Phone redaction no longer eats decimals (`3.1415926535`) and unix timestamps (`1735084800`): a bare digit run after a decimal point is left alone, and a bare 10-digit run is redacted only when its area code starts with 2-9. Numbers with separators, 11-digit numbers with a leading `1`, and every number in a comma-separated list are redacted as before.
@@ -38,6 +43,10 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - The DOM fallback keeps a placeholder for a message that has no copy button when a later message has one, and counts it as missed. Before, it was dropped without a note.
 - Content types the exporter doesn't know render as `[unsupported content: <type>]` in Markdown and HTML instead of disappearing. JSON still keeps the raw block.
 - A timestamp that can't be parsed no longer shows as "Invalid Date".
+- On a Mac, typing `´` (Option+Shift+E) in the chat box or another text field no longer starts an export or swallows the character.
+- A new status message replaces a finished one that is still showing, instead of stacking on top of it.
+- In project and batch exports, a chat whose connection drops mid-download is retried and reported as `API network error`, not `200 non-JSON`.
+- Pressing Cancel during a rate-limit backoff in a project or batch export no longer fetches that chat again once the wait ends; it is listed as `skipped`, not `failed`.
 - HTML exports carry a Content-Security-Policy that blocks scripts and remote loads, and their header says how many messages could not be copied.
 
 ## [2026.12.15.1] - 2026-12-15

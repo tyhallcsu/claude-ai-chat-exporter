@@ -10,21 +10,22 @@ by [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall) · Source a
 - **API-first extraction.** Reads the same conversation data the Claude web app uses, so the export includes the full active thread rather than just what's visible on screen.
 - **Three formats:** Markdown (`.md`), JSON (`.json`) and standalone HTML (`.html`, with all message text safely escaped).
 - **Rich content:** thinking blocks, tool calls and results, attachments, and timestamps. Each one can be switched on or off.
+- **Readable artifacts and sources.** Artifact code and other multi-line tool inputs come out as real code blocks. Sources cited in a reply are listed under it.
 - **Branched threads.** Follows the branch you're currently viewing.
 - **Usage tracker.** Shows your session and weekly usage limits for every organization on your account, under the chat box and in the options panel (on by default; each can be turned off). Inspired by [Claude Inline Usage Tracker](https://greasyfork.org/en/scripts/567949-claude-inline-usage-tracker); independent implementation.
 - **Export a range.** **⚙ → Select messages to export…** lets you tick messages or type a range like `1-3, 5`; skipped messages are marked as omitted.
 - **ZIP with attachments.** One `.zip` with the export, each attachment's extracted text and a `manifest.json`. Images and files with no text in the API response are listed as "not downloadable"; original files are not downloaded.
-- **Project export.** On a Project page, **Export all chats in this project** saves one file per chat plus a manifest, with progress, Cancel and rate-limit backoff. Tick **Download as one ZIP** to avoid your browser's multiple-downloads prompt.
+- **Project export.** On a Project page, **Export all chats in this project** saves one file per chat plus a manifest, with progress, Cancel, and retries after rate limits or brief server and network errors. Tick **Download as one ZIP** to avoid your browser's multiple-downloads prompt.
 - **Batch export.** **⚙ → Batch export…** lists your recent chats (or the project's) with checkboxes, a title filter and Select all / none, then exports the ones you pick.
 - **Preview, redaction and JSON fields.** **⚙ → Preview…** shows the export before you save it. Optionally redact emails, phone numbers, URLs and your own words or `/regex/`, and choose which fields JSON keeps. Redaction is best-effort, so read the preview before sharing.
 - **Copy instead of download.** Optionally puts the export on your clipboard.
 - **Scheduled-task chats.** If the normal API says 404 or 403, the script tries claude.ai's own read-only RPC route first (response shape not yet confirmed), then Claude's copy buttons.
-- **Fallback.** On your own chats, falls back to Claude's copy buttons if the API is unavailable.
+- **Fallback.** On your own chats, falls back to Claude's copy buttons if the API is unavailable. A brief API failure is retried once first, and a fallback export is labelled as such (it has no thinking, tools, attachments or timestamps).
 
 ## Usage
 
 1. Open a Claude chat or a shared chat link.
-2. Click **Export** (bottom-right), press **Alt+Shift+E**, or use the userscript menu.
+2. Click **Export** (bottom-right), press **Alt+Shift+E** (not while typing in a text field on a Mac), or use the userscript menu.
 3. Click **⚙** to choose the format and options (including ZIP, Preview, range and batch export).
 
 Shared chats export only when your signed-in account has access to them. Otherwise the script says so clearly.
