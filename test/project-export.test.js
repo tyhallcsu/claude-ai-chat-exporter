@@ -232,3 +232,44 @@ test('#39 options panel shows the project button only on project pages', () => {
   chat.api.togglePanel();
   assert.equal(find(chat), undefined);
 });
+
+// ---------- cut56 item 5: Cancel during a backoff stops the retry ----------
+
+test('runBatch: Cancel during a 429 backoff makes no second call and skips the chat', async () => {
+  const { api, ctx } = load({ fakeClock: true });
+  const ctl = { cancelled: false };
+  let calls = 0;
+  // Cancel lands 1 s into the 5 s backoff.
+  const out = await api.runBatch(['x', 'y'], async () => {
+    calls++;
+    ctx.setTimeout(() => { ctl.cancelled = true; }, 1000);
+    throw Object.assign(new Error('HTTP 429'), { status: 429 });
+  }, { ctl });
+  assert.equal(calls, 1);
+  assert.equal(out.cancelled, true);
+  assert.equal(out.results.length, 0);
+});
+
+test('project export: Cancel during a 429 backoff lists that chat as skipped', async () => {
+  let chatCalls = 0;
+  let ctl;
+  const list = { data: [{ uuid: 'chat-1', name: 'One' }] };
+  const env = load({
+    pathname: '/project/11111111-2222-4333-8444-555555555555', fakeClock: true,
+    fetch: async (url) => {
+      if (url.endsWith('/conversations')) return jsonRes(200, list);
+      if (/chat_conversations\//.test(url)) {
+        chatCalls++;
+        env.ctx.setTimeout(() => ctl.dispatch('click'), 1000);
+        return jsonRes(429, {});
+      }
+      return jsonRes(404, {});
+    },
+  });
+  const run = env.api.startProjectExport('markdown');
+  ctl = env.created.find((n) => n.className === 'tce-cancel');
+  const manifest = await run;
+  assert.equal(chatCalls, 1);
+  assert.equal(manifest.cancelled, true);
+  assert.equal(manifest.chats[0].status, 'skipped');
+});

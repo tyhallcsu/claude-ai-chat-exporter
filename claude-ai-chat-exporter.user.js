@@ -201,6 +201,9 @@
       try {
         return await res.json();
       } catch (e) {
+        // Only a parse error means the body was not JSON; any other
+        // rejection (a TypeError in browsers) is a connection lost mid-body.
+        if (e?.name !== 'SyntaxError') throw e;
         STATE.chatApiStatus = `${res.status} non-JSON`;
         console.warn('[Claude Exporter] API response was not JSON:', e);
         return null;
@@ -734,12 +737,16 @@
           const limit = e?.status === 429 ? retries : isTransient(e) ? transientRetries : 0;
           if (attempt < limit && !ctl.cancelled) {
             await delay(backoffMs * 2 ** attempt);
+            // Cancelled during the backoff: the item is not run again, and
+            // the manifest lists it as skipped.
+            if (ctl.cancelled) break;
             continue;
           }
           result = { item: items[i], ok: false, error: e?.message ?? String(e) };
         }
         break;
       }
+      if (!result) break;
       results.push(result);
       try { onProgress?.(results, items.length); } catch {}
     }
@@ -1242,6 +1249,7 @@
       meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
       meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
       meta.missed ? `- **Missed:** ${missedText(meta.missed)}` : null,
+      meta.extraction ? `- **Read from:** ${meta.extraction} (${FALLBACK_LOST})` : null,
       '',
       '---',
       '',
@@ -1283,6 +1291,7 @@
       ...(meta.selection ? { selection: meta.selection } : {}),
       ...(meta.redaction ? { redaction: meta.redaction } : {}),
       ...(meta.missed ? { missed_messages: meta.missed } : {}),
+      ...(meta.extraction ? { extraction: meta.extraction } : {}),
       messages: thread.map((m) => (m.omitted ? { omitted: true, count: m.count, from: m.from, to: m.to } : {
         ...(m.position ? { position: m.position } : {}),
         ...(m.missed ? { missed: true } : {}),
@@ -1582,7 +1591,7 @@
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${FALLBACK_LOST})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -3146,18 +3155,36 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     return manifest;
   }
 
+  const SINGLE_RETRY_MS = 3000;
+  const FALLBACK_SOURCE = 'copy-button fallback';
+  const FALLBACK_LOST = 'no thinking, tools, attachments or timestamps';
+
   // Fetches the conversation and resolves the active thread (API, RPC, then
-  // the copy-button fallback). Shared by full and selected exports. The URL
+  // the copy-button fallback). Shared by full and selected exports. A 429,
+  // 5xx or network error on a chat is retried once, SINGLE_RETRY_MS later,
+  // before the fallback; 401, 403 and 404 never are. The URL
   // is captured before any await and the title right after loading, so an
   // export from the non-modal selection dialog keeps describing the chat that
   // was loaded even if claude.ai navigates elsewhere meanwhile.
   async function loadThread(statusDiv) {
     if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
     const url = window.location.href;
+    const fetchOnce = () => {
+      STATE.chatApiStatus = null;
+      STATE.chatApiNetworkError = false;
+      STATE.rpcFailures = [];
+      return fetchConversationData();
+    };
     statusDiv.textContent = 'Fetching conversation...';
-    STATE.chatApiStatus = null;
-    STATE.rpcFailures = [];
-    const data = await fetchConversationData();
+    let data = await fetchOnce();
+    const status = STATE.chatApiStatus;
+    const network = !status && STATE.chatApiNetworkError;
+    if (!data?.chat_messages?.length && (status === 429 || isTransient({ status, network }))) {
+      statusDiv.textContent = `${network ? 'API network error' : `API returned ${status}`} — retrying in ${SINGLE_RETRY_MS / 1000} s...`;
+      await delay(SINGLE_RETRY_MS);
+      statusDiv.textContent = 'Fetching conversation...';
+      data = await fetchOnce();
+    }
     let thread;
 
     // Share routes throw from fetchConversationData on failure, so only
@@ -3170,7 +3197,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     } else {
       statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
       thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
-      source = 'copy-button fallback';
+      source = FALLBACK_SOURCE;
     }
 
     if (!thread.some((m) => !m.missed)) throw new Error('No messages were captured.');
@@ -3189,6 +3216,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
     try {
       const { data, thread: fullThread, url, title } = picked ?? await loadThread(statusDiv);
+      // Only a chat route reaches the copy-button fallback, and only it
+      // leaves the thread without API data, so a picked thread is judged
+      // the same way.
+      const fallback = !data?.chat_messages?.length;
       const selected = picked?.selected ?? null;
       if (selected && !selected.size) throw new Error('No messages selected.');
       const picks = applySelection(fullThread, selected);
@@ -3199,12 +3230,14 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
         ...(missed ? { missed } : {}),
+        ...(fallback ? { extraction: FALLBACK_SOURCE } : {}),
       });
       const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
       const archive = prefs.zipArchive && !copy;
       const { content, ext, mime } = renderExport(thread, meta, data, format, { archive });
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
-      const warn = missed ? ` (${missedText(missed)})` : '';
+      const warn = (missed ? ` (${missedText(missed)})` : '') +
+        (fallback ? ` (${FALLBACK_SOURCE}: ${FALLBACK_LOST})` : '');
 
       if (copy) {
         const copied = await Promise.resolve(copyToClipboard(content));

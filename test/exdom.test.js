@@ -13,6 +13,8 @@ const { parseHtml, queryAll } = require('./helpers/mini-dom');
 
 const CHAT_PATH = '/chat/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b';
 const PLACEHOLDER = '*[message 2 could not be copied]*';
+// Every export in this file goes through the copy-button fallback (cut56 item 1).
+const NOTE = ' \\(copy-button fallback: no thinking, tools, attachments or timestamps\\)';
 
 // dom-testids.html has four rows; the copy button of row `silent` writes
 // nothing, so its capture times out.
@@ -55,9 +57,10 @@ test('item 1: a silent copy button leaves a placeholder in place, flagged missed
 test('item 1: markdown export keeps the turn, counts it in the header, warns in the toast', async () => {
   const env = domEnv();
   await env.api.startExport('markdown');
-  assert.match(statusText(env), /^Done\. Downloaded .*\.md \(1 message could not be copied\)$/);
+  assert.match(statusText(env), new RegExp(`^Done\\. Downloaded .*\\.md \\(1 message could not be copied\\)${NOTE}$`));
   const md = blobText(env);
-  assert.ok(md.includes('- **Missed:** 1 message could not be copied\n'));
+  assert.ok(md.includes('- **Missed:** 1 message could not be copied\n' +
+    '- **Read from:** copy-button fallback (no thinking, tools, attachments or timestamps)\n'));
   assert.ok(md.includes(`## Claude\n\n${PLACEHOLDER}\n`));
   assert.equal((md.match(/^## /gm) || []).length, 4);
 });
@@ -70,7 +73,7 @@ test('item 1: JSON export says how many were missed and flags the message', asyn
   assert.equal(json.messages.length, 4);
   assert.deepEqual(json.messages.map((m) => m.missed ?? false), [false, true, false, false]);
   assert.equal(json.messages[1].content[0].text, PLACEHOLDER);
-  assert.match(statusText(env), /\(1 message could not be copied\)$/);
+  assert.match(statusText(env), new RegExp(`\\(1 message could not be copied\\)${NOTE}$`));
 });
 
 test('item 1: a full capture adds no missed fields or warning', async () => {
@@ -79,7 +82,8 @@ test('item 1: a full capture adds no missed fields or warning', async () => {
   const json = JSON.parse(blobText(env));
   assert.equal('missed_messages' in json, false);
   assert.ok(json.messages.every((m) => !('missed' in m)));
-  assert.match(statusText(env), /^Done\. Downloaded [^ ]+\.json$/);
+  assert.match(statusText(env), new RegExp(`^Done\\. Downloaded [^ ]+\\.json${NOTE}$`));
+  assert.equal(json.extraction, 'copy-button fallback');
 });
 
 test('item 1: when every copy times out the export still fails', async () => {
@@ -162,7 +166,7 @@ test('item 5: a bar with no copy button between turns becomes a missed placehold
 test('item 5: the skipped bar is counted in the status, Markdown and JSON', async () => {
   const env = skippedBarEnv();
   await env.api.startExport('markdown');
-  assert.match(statusText(env), /^Done\. Downloaded .*\.md \(1 message could not be copied\)$/);
+  assert.match(statusText(env), new RegExp(`^Done\\. Downloaded .*\\.md \\(1 message could not be copied\\)${NOTE}$`));
   const md = blobText(env);
   assert.ok(md.includes('- **Missed:** 1 message could not be copied\n'));
   assert.equal((md.match(/^## /gm) || []).length, 3);
