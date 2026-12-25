@@ -353,3 +353,48 @@ test('review #91: a project export of a chat read through the RPC route is label
   const md = env.blobs[0].parts.join('');
   assert.ok(md.includes(`\n- **Read from:** ${RPC_NOTE}\n`), md);
 });
+
+// A batch mixes chats read over REST and over RPC: only the RPC ones are
+// labelled, in their files and in the manifest, whatever the format.
+test('review #91: a batch export labels each RPC-read chat, in its file and the manifest, and no REST chat', async () => {
+  const RPC_CHAT = CHAT_ID;
+  const REST_CHAT = '00000000-0000-4000-8000-0000000000bb';
+  const env = load({
+    pathname: CHAT_PATH, fakeClock: true,
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.includes(`/chat_conversations/${REST_CHAT}`)) return jsonRes(200, fixture('owned-branched.json'));
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('json', {
+    chats: [{ id: RPC_CHAT, name: 'Scheduled' }, { id: REST_CHAT, name: 'Plain' }], projectId: null, label: 'Picked',
+  });
+  assert.equal(manifest.exported, 2, JSON.stringify(manifest));
+  const files = env.blobs.slice(0, 2).map((b) => JSON.parse(b.parts.join('')));
+  assert.equal(files[0].extraction, 'RPC route');
+  assert.equal('extraction' in files[1], false);
+  assert.equal(manifest.chats[0].extraction, 'RPC route');
+  assert.equal('extraction' in manifest.chats[1], false);
+});
+
+test('review #91: a project ZIP manifest labels an RPC-read chat', async () => {
+  const PROJECT = '11111111-2222-4333-8444-555555555555';
+  const env = load({
+    pathname: `/project/${PROJECT}`, fakeClock: true, title: 'Synthetic Project - Claude',
+    gmStore: { projectZip: true },
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, { data: [{ uuid: CHAT_ID, name: 'Scheduled' }] });
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(manifest.archive, 'zip');
+  assert.equal(manifest.chats[0].status, 'ok', JSON.stringify(manifest));
+  assert.equal(manifest.chats[0].extraction, 'RPC route');
+});
