@@ -323,10 +323,10 @@ test('project ZIP stops fetching once the archive size limit is reached', async 
   const firstBytes = size(first.filename) + size(first.attachments.find((a) => a.status === 'included').path);
   const fetched = (env) => env.fetchCalls.filter((u) => /chat_conversations\//.test(u)).length;
 
-  // Chat 1 fits; chat 2 does not, so chat 3 is never fetched.
+  // Chat 1 fills the archive exactly, so chats 2 and 3 are never fetched.
   const env = projectEnv({ projectZip: true, format: 'markdown' });
-  const manifest = await env.api.startProjectExport(null, null, { zipBudget: firstBytes + 1 });
-  assert.equal(fetched(env), 2, env.fetchCalls.join('\n'));
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: firstBytes });
+  assert.equal(fetched(env), 1, env.fetchCalls.join('\n'));
   assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'skipped', 'skipped']);
   for (const c of manifest.chats.slice(1)) assert.equal(c.reason, 'Archive size limit reached.');
   assert.equal(manifest.exported, 1);
@@ -336,4 +336,24 @@ test('project ZIP stops fetching once the archive size limit is reached', async 
   const names = parseZip(blobBytes(env.blobs[0])).map((e) => e.name);
   assert.deepEqual(names, [first.filename, first.attachments.find((a) => a.status === 'included').path, 'manifest.json']);
   assert.match(env.notifications.at(-1).text ?? String(env.notifications.at(-1)), /size limit/);
+});
+
+test('project ZIP skips a chat too big for the space left and still tries the next', async () => {
+  const full = projectEnv({ projectZip: true, format: 'markdown' });
+  const all = await full.api.startProjectExport();
+  const entries = parseZip(blobBytes(full.blobs[0]));
+  const size = (name) => entries.find((e) => e.name === name).data.length;
+  const first = all.chats[0];
+  const firstBytes = size(first.filename) + size(first.attachments.find((a) => a.status === 'included').path);
+  const fetched = (env) => env.fetchCalls.filter((u) => /chat_conversations\//.test(u)).length;
+
+  // One byte is left after chat 1: chats 2 and 3 are each fetched, then skipped.
+  const env = projectEnv({ projectZip: true, format: 'markdown' });
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: firstBytes + 1 });
+  assert.equal(fetched(env), 3, env.fetchCalls.join('\n'));
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'skipped', 'skipped']);
+  for (const c of manifest.chats.slice(1)) assert.equal(c.reason, 'Archive size limit reached.');
+  assert.equal(manifest.exported, 1);
+  assert.equal(manifest.cancelled, false);
+  assert.equal(manifest.archive_full, true);
 });
