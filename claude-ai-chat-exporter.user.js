@@ -1175,6 +1175,79 @@
     try { return JSON.stringify(input, null, 2); } catch { return String(input); }
   }
 
+  // Tool input split for display: string fields with a newline (artifact code,
+  // file_text, new_str...) come out as their own code blocks, and the rest stays
+  // JSON. Anything else (single-line, arrays, nested) renders whole as before.
+  // The live artifact input shape is unconfirmed, so fields are read tolerantly.
+  const CODE_LANG_BY_TYPE = {
+    'application/vnd.ant.react': 'jsx', 'text/html': 'html', 'text/markdown': 'markdown',
+    'image/svg+xml': 'svg', 'application/vnd.ant.mermaid': 'mermaid',
+  };
+
+  function codeLang(input) {
+    const str = (v) => (typeof v === 'string' ? v : '');
+    const path = str(input.path) || str(input.file_path) || str(input.filename) || str(input.file_name);
+    const lang = str(input.language) || CODE_LANG_BY_TYPE[str(input.type)]
+      || (path.match(/\.([\w+#-]{1,10})$/)?.[1] ?? '');
+    return lang.replace(/[^\w+#.-]/g, '').slice(0, 20);
+  }
+
+  function splitToolInput(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return { json: stringifyToolInput(input), code: [] };
+    const rest = {};
+    const code = [];
+    for (const [key, value] of Object.entries(input)) {
+      if (typeof value === 'string' && value.includes('\n')) code.push({ key, body: value });
+      else rest[key] = value;
+    }
+    if (!code.length) return { json: stringifyToolInput(input), code };
+    const lang = codeLang(input);
+    return { json: Object.keys(rest).length ? stringifyToolInput(rest) : '', code: code.map((c) => ({ ...c, lang })) };
+  }
+
+  // Sources cited by a message's text blocks, de-duplicated by URL (or title).
+  // The live citation shape is unconfirmed: url and title (or document_title)
+  // are read when they are strings, and anything else is skipped as before.
+  function messageSources(parts) {
+    const seen = new Set();
+    const out = [];
+    for (const p of parts) {
+      if (p?.type !== 'text' || !Array.isArray(p.citations)) continue;
+      for (const c of p.citations) {
+        if (!c || typeof c !== 'object') continue;
+        const url = typeof c.url === 'string' ? c.url.trim() : '';
+        const rawTitle = typeof c.title === 'string' ? c.title : typeof c.document_title === 'string' ? c.document_title : '';
+        const title = rawTitle.replace(/\s*\n\s*/g, ' ').trim();
+        const key = url || title;
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ url, title, link: /^https?:\/\/\S/i.test(url) });
+      }
+    }
+    return out;
+  }
+
+  // Plain-text label for a source that isn't a link.
+  function sourceText(s) {
+    return s.title && s.url ? `${s.title}: ${s.url}` : s.title || s.url;
+  }
+
+  function sourcesMarkdown(sources) {
+    const items = sources.map((s, i) => {
+      if (!s.link) return `${i + 1}. ${escapeMarkdownInline(sourceText(s))}`;
+      const dest = s.url.replace(/[\s<>"\\]/g, (c) => encodeURIComponent(c));
+      return `${i + 1}. [${escapeMarkdownInline(s.title || s.url)}](<${dest}>)`;
+    });
+    return `**Sources**\n\n${items.join('\n')}`;
+  }
+
+  function sourcesHtml(sources) {
+    const items = sources.map((s) => (s.link
+      ? `<li><a href="${escapeHtml(s.url)}" rel="noopener noreferrer">${escapeHtml(s.title || s.url)}</a></li>`
+      : `<li>${escapeHtml(sourceText(s))}</li>`));
+    return `<p class="label">Sources</p>\n<ol class="sources">${items.join('')}</ol>`;
+  }
+
   function toolResultText(result) {
     if (result == null) return '';
     if (typeof result === 'string') return result;
@@ -1183,7 +1256,10 @@
         // Base64 payloads (tool screenshots, files) are unreadable here; JSON keeps them.
         if (p?.type === 'image') return '[image]';
         if (p?.source?.type === 'base64') return `[${p.type ?? 'file'} data omitted]`;
-        return p?.text ?? stringifyToolInput(p);
+        if (p?.text == null) return stringifyToolInput(p);
+        // Search results keep their source: "title — url" above the text.
+        const head = [p.title, p.url].filter((v) => typeof v === 'string' && v.trim()).join(' — ');
+        return head ? `${head}\n${p.text}` : p.text;
       }).join('\n').trim();
     }
     return stringifyToolInput(result);
@@ -1204,8 +1280,11 @@
         if (t) out.push(`> **[thinking]**\n>\n${t.split('\n').map((l) => `> ${l}`).join('\n')}`);
       } else if (type === 'tool_use' && prefs.includeToolUse) {
         const name = p.name ?? 'tool';
-        const input = stringifyToolInput(p.input);
-        out.push(`**→ tool_use: ${inlineCode(name)}**\n\n${fence(input, 'json')}`);
+        const { json, code } = splitToolInput(p.input);
+        const blocks = [`**→ tool_use: ${inlineCode(name)}**`];
+        if (json || !code.length) blocks.push(fence(json, 'json'));
+        for (const c of code) blocks.push(`${inlineCode(c.key)}:`, fence(c.body, c.lang));
+        out.push(blocks.join('\n\n'));
       } else if (type === 'tool_result' && prefs.includeToolUse) {
         const body = toolResultText(p.content ?? p.text);
         if (body) out.push(`**← tool_result${p.is_error ? ' (error)' : ''}**\n\n${fence(body)}`);
@@ -1215,6 +1294,9 @@
         out.push(`*[unsupported content: ${escapeMarkdownInline(unsupportedBlockType(p))}]*`);
       }
     }
+
+    const sources = messageSources(parts);
+    if (sources.length) out.push(sourcesMarkdown(sources));
 
     if (prefs.includeAttachments) {
       const atts = [...(msg.attachments ?? []), ...(msg.files_v2 ?? [])];
@@ -1517,7 +1599,10 @@
         if (t) out.push(`<blockquote class="thinking"><p class="label">Thinking</p>\n${markdownToHtml(t)}</blockquote>`);
       } else if (type === 'tool_use' && prefs.includeToolUse) {
         const name = escapeHtml(p.name ?? 'tool');
-        out.push(`<details class="tool"><summary>Tool use: <code>${name}</code></summary>\n${codeHtml(stringifyToolInput(p.input), 'json')}</details>`);
+        const { json, code } = splitToolInput(p.input);
+        const blocks = json || !code.length ? [codeHtml(json, 'json')] : [];
+        for (const c of code) blocks.push(`<p class="label"><code>${escapeHtml(c.key)}</code></p>\n${codeHtml(c.body, c.lang)}`);
+        out.push(`<details class="tool"><summary>Tool use: <code>${name}</code></summary>\n${blocks.join('\n')}</details>`);
       } else if (type === 'tool_result' && prefs.includeToolUse) {
         const body = toolResultText(p.content ?? p.text);
         const err = p.is_error ? ' error' : '';
@@ -1528,6 +1613,9 @@
         out.push(`<p class="placeholder">[unsupported content: ${escapeHtml(unsupportedBlockType(p))}]</p>`);
       }
     }
+
+    const sources = msg.missed ? [] : messageSources(parts);
+    if (sources.length) out.push(sourcesHtml(sources));
 
     if (prefs.includeAttachments) {
       const atts = [...(msg.attachments ?? []), ...(msg.files_v2 ?? [])];
