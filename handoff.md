@@ -4,13 +4,12 @@ Machine-readable state: [`progress.json`](progress.json). History: [`CHANGELOG.m
 Worker findings, the Node harness and its fixture: [`docs/notes/`](docs/notes/).
 
 ## Resume point
-**Unreleased on `main` (2026-12-24):** fixes from the [2026-12-24 audit](docs/audits/2026-12-24-next-work.md): #72 (project list and retry), #73 (DOM fallback keeps messages it could not copy), #74 (phone redaction, file names, ZIP limit), #77 (readable HTML export, panel accessibility). See `CHANGELOG.md` "Unreleased". They reach Greasy Fork only with a `@version` bump on `main`, which needs the maintainer's OK. Option+Shift+E on macOS still needs a check in a live browser.
+**Unreleased on `main` (2026-12-24):** fixes from the [2026-12-24 audit](docs/audits/2026-12-24-next-work.md): #72 (project list and retry), #73 (DOM fallback keeps messages it could not copy), #74 (phone redaction, file names, ZIP limit), #77 (readable HTML export, panel accessibility); and from the [second audit](docs/audits/2026-12-24-next-work-2.md): #79 (skipped messages, unknown content, bad dates, HTML content policy), #80 (incomplete chat lists, retries), #81 (ZIP memory and size limit), #82 (browser tests, no userscript change). See `CHANGELOG.md` "Unreleased". They reach Greasy Fork only with a `@version` bump on `main`, which needs the maintainer's OK. Option+Shift+E on macOS passes with a simulated key event but still needs a check on a real Mac keyboard.
 
 Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.15.1** (ZIP export #24, chat picker #25, preview + redaction #22, international phone redaction; PRs #53 #55 #56 #58 #59 #60), released 2026-12-15; Greasy Fork auto-syncs from raw `main` (it synced 2026.12.10.1 on its own after several hours).
 
 - Repo path: `~/Documents/GitHub/claude-ai-chat-exporter` (a normal clone, not a worktree). Remote `tyhallcsu/claude-ai-chat-exporter` (public).
-- Branch: `main`. This checkpoint was made on `chore/checkpoint-2026-09-29` and squash-merged (PR #35).
-- Last confirmed `origin/main` before this checkpoint: `f56398c80c91f51adab3bc8f9f4d46e101f7424e`. The checkpoint squash commit comes after it (`git log -1 origin/main`).
+- Branch: `main`.
 - Background commands: none are running. Workers W1–W5 all finished (exit 0).
 
 ## Completed
@@ -29,7 +28,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 | Docs/roadmap README (parallel Codex session) | #18–#21 closed as duplicates | #27 | — |
 
 ## Tests and reviews
-- `npm test`: 282 tests, all pass, 0 todo; the browser e2e runs in CI (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
+- `npm test`: 310 tests, all pass, 0 todo; the browser e2e runs in CI (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
 - `node docs/notes/node-harness.js`, run from the repo root: shared export (5 msgs), 403 error, and the `/chat` route all pass.
 - Live in-page run on claude.ai, v2026.09.29.3, loaded with a GM API shim:
   - **Shared chat:** Markdown, HTML and JSON all have 5 messages in order; the HTML has no `<script>`.
@@ -45,11 +44,11 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
   - Legacy fallback: `five_hour` / `seven_day` / `seven_day_*` = `{utilization 0-100, resets_at}`.
 - Reviews: W2 (PR #3) and W3 (all of `main`); findings in `docs/notes/review-findings.md`. Every W3 finding was fixed in #28.
 
-## In review: DOM fallback for current markup (v2026.12.04.1)
-- Branch `fix/dom-fallback-testids`, PR open, not merged. Scheduled-task chats (`/chat/<uuid>`, title starts with a lightning bolt) failed with "API unavailable and no copy buttons found on page."
+## DOM fallback for current markup (v2026.12.04.1, merged in #42)
+- Scheduled-task chats (`/chat/<uuid>`, title starts with a lightning bolt) used to fail with "API unavailable and no copy buttons found on page."
 - The DOM fallback now matches `[data-testid="user-message-actions"]` / `[data-testid="message-actions"]` (role from the testid), falling back to the legacy `[role="group"][aria-label="Message actions"]` + feedback-button heuristic. A non-ok chat API status is surfaced in the final error.
 - Offline coverage: `test/dom-fallback.test.js` with `test/fixtures/dom-testids.html` and `dom-legacy.html`, parsed by `test/helpers/mini-dom.js`.
-- Not yet verified live on claude.ai after the change; the release/tag is created after merge.
+- Not recorded as verified live on claude.ai after the change.
 
 ## Partially completed / pending
 - **#6: GitHub Support purge.** Waiting on the maintainer's private request to GitHub Support.
@@ -57,13 +56,16 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 - **The live no-access error on a share link:** covered by unit tests only.
 
 ## To do
-- **In review (lane rpc, task 88): ConversationService RPC route implemented against guessed shapes** — see [`docs/notes/rpc-route.md`](docs/notes/rpc-route.md); the live capture (task 157) still has to confirm the method and shapes. Original note: On 2026-12-04 the REST call `GET /api/organizations/{org}/chat_conversations/{id}?tree=true&rendering_mode=messages&render_all_tools=true` returned 404 for a scheduled-task chat (another org gave 403). claude.ai's own page also gets that 404 and loads the chat through Connect-RPC at `claude.ai/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/<Method>`. Which method fetches the transcript, and its request/response shape, is unknown; capture it from a live session (method name, request body, response JSON) before adding an API path. Until then these chats export only through the copy-button fallback, without thinking/tool/attachment detail.
-- #22–#26: feature proposals (the roadmap in the README). #26 is partly covered by `npm test`.
+All roadmap items #22–#26 have shipped. What's left needs a live claude.ai session:
+- **ConversationService RPC route (#45, merged):** built against guessed shapes. A live capture has to confirm the method and the request and response shapes; see [`docs/notes/rpc-route.md`](docs/notes/rpc-route.md).
+- **Plain project list (#80):** the response shape of `projects/<id>/conversations` is unconfirmed. A full page without `has_more: false` is treated as possibly incomplete.
+- **Copy-button fallback (#79):** which turns have no copy button is inferred from the fixtures.
+- **Option+Shift+E** on a real Mac keyboard.
 
 ## Conventions (public repo)
 - Every commit, PR and issue uses the `tyhallcsu` identity. Commits use the author `tyhallcsu <16804423+tyhallcsu@users.noreply.github.com>`; gh runs per command with `GH_TOKEN="$(gh auth token --user tyhallcsu)"`.
 - PII-scan every staged diff, issue body and PR body before publishing. No emails, account names or local config paths.
-- Open an issue first, then fix. Use a branch, then a PR, then a squash-merge. Bump `@version` and `VERSION`, add a CHANGELOG entry, and create a release for each shipped version.
+- Open an issue first, then fix. Use a branch, then a PR, then rebase-and-merge. For a release (needs the maintainer's OK), bump `@version` and `VERSION`, add a CHANGELOG entry, and create a release for each shipped version.
 - Workers were run using isolated local Claude Code configurations. Account/config details are intentionally excluded from the public repository.
 
 ## Resume commands
@@ -73,4 +75,4 @@ git fetch --prune && git checkout main && git pull --ff-only
 git log --oneline -5 && npm test
 GH_TOKEN="$(gh auth token --user tyhallcsu)" gh issue view 31 --repo tyhallcsu/claude-ai-chat-exporter
 ```
-Then pick the next roadmap item (#22–#26). Open or confirm its issue first, then branch, PR, squash-merge and release.
+Then pick from the To do list above. Open or confirm an issue first, then branch, PR, and rebase-and-merge. A release is a separate step.
