@@ -1,6 +1,6 @@
 {
   "project": "claude-ai-chat-exporter",
-  "updated_at": "2026-12-25T00:45:00Z",
+  "updated_at": "2026-12-25T06:40:00Z",
   "version": "2026.09.30.1",
   "shared_chat_fix": {
     "issue": 2,
@@ -35,7 +35,7 @@
   },
   "tests": {
     "command": "npm test",
-    "result": "282 tests: 282 passed"
+    "result": "310 tests: 310 passed"
   },
   "releases": {
     "issue": 17,
@@ -73,7 +73,7 @@
   ],
   "next_actions": [
     "Send the private GitHub Support request for #6",
-    "Pick the next roadmap issue (#22-#26)"
+    "Live checks on claude.ai: RPC shapes, plain project list shape, turns without a copy button, Option+Shift+E on a Mac"
   ],
   "usage_tracker": {
     "issue": 31,
@@ -105,9 +105,10 @@
   "dom_fallback_testids": {
     "branch": "fix/dom-fallback-testids",
     "version": "2026.12.04.1",
-    "status": "pr_open",
+    "status": "merged",
+    "pull_request": 42,
     "tests": "test/dom-fallback.test.js (testid + legacy fixtures)",
-    "follow_up": "scheduled-task chats: ConversationService Connect-RPC route (method unknown, see handoff.md)"
+    "follow_up": "scheduled-task chats: ConversationService RPC route shipped in #45 against guessed shapes; live capture pending"
   },
   "screenshots": {
     "pull_request": 33,
@@ -126,14 +127,13 @@
   ],
   "pending": [
     "#6 GitHub Support purge (maintainer)",
-    "#22-#26 proposals",
-    "Review/merge fix/dom-fallback-testids (2026.12.04.1), then tag + release",
-    "Scheduled-task chats via ConversationService RPC (method unknown)",
+    "Release the unreleased fixes on main (#72-#74, #77, #79-#81); needs the maintainer's OK",
+    "ConversationService RPC route: confirm the guessed shapes live",
     "Tampermonkey-installed E2E (optional)"
   ],
   "resume_point": {
     "branch": "main",
-    "next": "next roadmap item (#22-#26); #6 Support purge is maintainer action"
+    "next": "live checks in handoff.md To do; #6 Support purge is maintainer action"
   },
   "background_jobs": "none running",
   "notes": "docs/notes/ (review findings, node harness, fixture)"

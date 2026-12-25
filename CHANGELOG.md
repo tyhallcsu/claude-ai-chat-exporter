@@ -8,6 +8,7 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ### Added
 - `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
+- Browser end-to-end tests for HTML export, the keyboard shortcut (including the key event macOS sends for Option+Shift+E), shared chats and the copy-button fallback. `E2E_CHANNEL=chrome` runs the suite in an installed Google Chrome. Userscript unchanged.
 
 ### Changed
 - HTML export renders thinking as a styled quote, tool calls, tool results and attachments as collapsible `<details>` blocks, and images as a placeholder, instead of showing the exporter's own Markdown markup (`**`, `>`, backticks). Every value stays HTML-escaped; message text keeps the minimal paragraph and code-fence rendering.
@@ -30,6 +31,14 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 - The DOM fallback no longer drops a message whose copy times out. It stays in the thread as `*[message N could not be copied]*`, the status toast ends with "(N messages could not be copied)", Markdown gets a `Missed:` header line, and JSON gets `missed_messages` plus `"missed": true` on the message. The export still fails when every copy times out.
 - A chat API response that is 200 but not JSON (for example a bot-check page) is now reported as `200 non-JSON` in the fallback status, the no-copy-buttons error and batch errors, instead of plain "API unavailable".
+- Project export no longer trusts an empty or partly paged answer from the first list endpoint: it goes on to `conversations_v2` and merges the results, or marks the list incomplete when that is unavailable.
+- The batch picker shows "List incomplete: <reason>" when some chats could not be listed, and the batch manifest carries `incomplete` and `incomplete_reason`. A list endpoint that keeps returning the same page stops after 2 requests instead of 40.
+- Project and batch exports retry a chat twice after a 5xx answer or a network failure. A network failure is reported as `API network error` instead of "No messages returned".
+- ZIP exports use less memory: the archive is no longer copied into one large buffer. A chat too big for the space left is listed in the manifest as `skipped` and smaller later chats are still tried; once the archive is full, the remaining chats are not fetched. The manifest has `"archive_full": true` in both cases.
+- The DOM fallback keeps a placeholder for a message that has no copy button when a later message has one, and counts it as missed. Before, it was dropped without a note.
+- Content types the exporter doesn't know render as `[unsupported content: <type>]` in Markdown and HTML instead of disappearing. JSON still keeps the raw block.
+- A timestamp that can't be parsed no longer shows as "Invalid Date".
+- HTML exports carry a Content-Security-Policy that blocks scripts and remote loads, and their header says how many messages could not be copied.
 
 ## [2026.12.15.1] - 2026-12-15
 
