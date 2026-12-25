@@ -44,6 +44,7 @@ beforeEach(async () => {
   if (skip) return;
   server.requests.length = 0;
   server.files.clear();
+  server.faults.clear();
   blocked = [];
   pageErrors = [];
   context = await browser.newContext({ acceptDownloads: true });
@@ -341,4 +342,87 @@ test('copy-button fallback: REST and RPC 404, turns read via the copy buttons, c
     proto: navigator.clipboard.writeText === Clipboard.prototype.writeText,
   }));
   assert.deepEqual(restored, { same: true, own: false, proto: true });
+});
+
+// ---------- failure paths: error toast, Cancel, 429 backoff, focus ----------
+
+const chatApi = (id) => `/api/organizations/${ORG}/chat_conversations/${id}`;
+
+test('failed single export: role="alert" toast stays past 10 s and its × removes it', { skip }, async () => {
+  // REST and RPC 404 and the page has no copy buttons: nothing can read it.
+  await open(`/chat/${CHAT_GONE}`);
+  await page.locator(FAB).click();
+  const toast = page.locator(`${STATUS}[role="alert"]`);
+  await toast.getByText(/^Export failed: /).waitFor({ timeout: 20_000 });
+  assert.equal(await toast.getAttribute('data-state'), 'error');
+  assert.equal(await toast.getAttribute('aria-live'), 'assertive');
+  // Success toasts go after 3.5 s; an error waits for the user.
+  await page.waitForTimeout(10_500);
+  assert.equal(await toast.count(), 1, 'error toast still shown after 10 s');
+  await toast.getByRole('button', { name: 'Dismiss error message' }).click();
+  await page.locator(STATUS).waitFor({ state: 'detached' });
+});
+
+test('Cancel during a 3-chat project export: manifest says cancelled', { skip }, async () => {
+  await open(`/project/${PROJECT}`);
+  const downloads = [];
+  page.on('download', (d) => downloads.push(d));
+  await openPanelAction('Export all chats in this project');
+  // Chat 1 starts at once; the next waits out the 1.2 s pause, so a click
+  // now lands before chat 2 begins.
+  await page.locator(STATUS).getByText(/Exporting chat 1 of 3/).waitFor();
+  await page.locator(STATUS).getByRole('button', { name: 'Cancel project export' }).click();
+  await page.locator(STATUS).getByText(/, cancelled\./).waitFor({ timeout: 20_000 });
+  for (let i = 0; downloads.length < 2 && i < 100; i++) await page.waitForTimeout(50);
+
+  const manifestDl = downloads.find((d) => /^E2E_Project_manifest_.*\.json$/.test(d.suggestedFilename()));
+  assert.ok(manifestDl, downloads.map((d) => d.suggestedFilename()).join(', '));
+  const manifest = JSON.parse(await readDownload(manifestDl));
+  assert.equal(manifest.cancelled, true);
+  assert.deepEqual([manifest.total, manifest.exported, manifest.failed], [3, 1, 0]);
+  assert.deepEqual(manifest.chats.map((c) => [c.uuid, c.status]),
+    [[CHAT_B, 'ok'], [CHAT_GONE, 'skipped'], [CHAT_C, 'skipped']]);
+  assert.equal(downloads.length, 2, 'one chat file plus the manifest');
+  assert.equal(apiGets(`/chat_conversations/${CHAT_GONE}`).length, 0, 'chat 2 never fetched');
+  assert.equal(apiGets(`/chat_conversations/${CHAT_C}`).length, 0, 'chat 3 never fetched');
+  // The batch status ends in the error state, so it waits to be dismissed.
+  assert.equal(await page.locator(STATUS).getAttribute('role'), 'alert');
+});
+
+test('batch export: a 429 then 200 on one chat backs off, retries and exports it', { skip }, async () => {
+  server.faults.set(chatApi(CHAT_B), [429]);
+  await open(`/chat/${CHAT_A}`);
+  const downloads = [];
+  page.on('download', (d) => downloads.push(d));
+  await openPanelAction('Batch export…');
+  const dlg = page.locator(BATCH);
+  await dlg.getByText('0 of 3 chats selected').waitFor();
+  await dlg.getByRole('checkbox', { name: /^E2E beta chat/ }).check();
+  await dlg.getByRole('button', { name: 'Export selected' }).click();
+  // First backoff is 5 s.
+  await page.locator(STATUS).getByText(/Exported 1 of 1 chats\./).waitFor({ timeout: 30_000 });
+  for (let i = 0; downloads.length < 2 && i < 100; i++) await page.waitForTimeout(50);
+
+  const names = downloads.map((d) => d.suggestedFilename());
+  const beta = downloads.find((d) => /^E2E_beta_chat_bbbbbbbb_.*\.md$/.test(d.suggestedFilename()));
+  assert.ok(beta, names.join(', '));
+  assert.match((await readDownload(beta)).toString('utf8'), /Beta question[\s\S]*Beta answer/);
+  const manifestDl = downloads.find((d) => /_manifest_.*\.json$/.test(d.suggestedFilename()));
+  assert.ok(manifestDl, names.join(', '));
+  const manifest = JSON.parse(await readDownload(manifestDl));
+  assert.deepEqual([manifest.total, manifest.exported, manifest.failed, manifest.cancelled], [1, 1, 0, false]);
+  assert.deepEqual(manifest.chats.map((c) => [c.uuid, c.status]), [[CHAT_B, 'ok']]);
+  assert.equal(server.faults.get(chatApi(CHAT_B)).length, 0, 'the 429 was served');
+  assert.equal(apiGets(`/chat_conversations/${CHAT_B}`).length, 2, 'one 429, one retry');
+});
+
+test('Escape in the Select dialog returns focus to the gear button', { skip }, async () => {
+  await open(`/chat/${CHAT_A}`);
+  await openPanelAction('Select messages to export…');
+  const dlg = page.locator(SELECT);
+  await dlg.getByText('4 of 4 messages selected').waitFor();
+  await page.keyboard.press('Escape');
+  await dlg.waitFor({ state: 'detached' });
+  const onGear = await page.evaluate((sel) => document.activeElement === document.querySelector(sel), `${BUTTON} .tce-gear`);
+  assert.equal(onGear, true, 'focus is back on the gear');
 });
