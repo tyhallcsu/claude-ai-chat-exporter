@@ -118,3 +118,58 @@ test('item 12: a batch chat that returns non-JSON reports the reason', async () 
   const env = load({ fetch: async () => notJson() });
   await assert.rejects(env.api.fetchProjectChat('c-1'), /API returned 200 non-JSON/);
 });
+
+// Audit 2026-12-24 (cut40) item 5: a message bar with no copy button between
+// copied turns is kept as a missed placeholder instead of vanishing.
+const SKIPPED_BAR = `
+<div data-testid="transcript-row"><div data-testid="user-message"><p>First question</p></div>
+  <div data-testid="user-message-actions"><button data-testid="action-bar-copy">Copy</button></div></div>
+<div data-testid="transcript-row"><div data-testid="assistant-message"><p>Answer with no copy button</p></div>
+  <div data-testid="message-actions"><button data-testid="action-bar-retry">Retry</button></div></div>
+<div data-testid="transcript-row"><div data-testid="user-message"><p>Second question</p></div>
+  <div data-testid="user-message-actions"><button data-testid="action-bar-copy">Copy</button></div></div>
+<div data-testid="transcript-row"><div data-testid="assistant-message"></div>
+  <div data-testid="message-actions"><button data-testid="action-bar-read-aloud">Read aloud</button></div></div>`;
+
+function skippedBarEnv() {
+  const root = parseHtml(SKIPPED_BAR);
+  const clipboard = { async writeText() {} };
+  for (const btn of queryAll(root, 'button[data-testid="action-bar-copy"]')) {
+    let row = btn;
+    while (row.getAttribute('data-testid') !== 'transcript-row') row = row.parent;
+    const text = queryAll(row, '[data-testid="user-message"]')[0].textContent;
+    btn.onclick = () => clipboard.writeText(text);
+  }
+  return load({
+    pathname: CHAT_PATH, fakeClock: true, clipboard,
+    querySelector: (sel) => root.querySelector(sel),
+    querySelectorAll: (sel) => root.querySelectorAll(sel),
+    fetch: async () => jsonRes(404, {}),
+  });
+}
+
+test('item 5: a bar with no copy button between turns becomes a missed placeholder', async () => {
+  const env = skippedBarEnv();
+  const msgs = await env.api.extractViaDomFallback({ textContent: '' });
+  // The trailing copy-less bar (a turn still streaming) is not counted.
+  assert.deepEqual([...msgs].map((m) => [m.sender, m.content[0].text, !!m.missed]), [
+    ['human', 'First question', false],
+    ['assistant', PLACEHOLDER, true],
+    ['human', 'Second question', false],
+  ]);
+});
+
+test('item 5: the skipped bar is counted in the status, Markdown and JSON', async () => {
+  const env = skippedBarEnv();
+  await env.api.startExport('markdown');
+  assert.match(statusText(env), /^Done\. Downloaded .*\.md \(1 message could not be copied\)$/);
+  const md = blobText(env);
+  assert.ok(md.includes('- **Missed:** 1 message could not be copied\n'));
+  assert.equal((md.match(/^## /gm) || []).length, 3);
+
+  const env2 = skippedBarEnv();
+  await env2.api.startExport('json');
+  const json = JSON.parse(blobText(env2));
+  assert.equal(json.missed_messages, 1);
+  assert.deepEqual(json.messages.map((m) => m.missed ?? false), [false, true, false]);
+});
