@@ -1359,7 +1359,7 @@
       meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
       meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
       meta.missed ? `- **Missed:** ${missedText(meta.missed)}` : null,
-      meta.extraction ? `- **Read from:** ${meta.extraction} (${FALLBACK_LOST})` : null,
+      meta.extraction ? `- **Read from:** ${meta.extraction} (${extractionNote(meta.extraction)})` : null,
       '',
       '---',
       '',
@@ -1707,7 +1707,7 @@
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${FALLBACK_LOST})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${extractionNote(meta.extraction)})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -2508,7 +2508,7 @@ ${rows}
     buildSelectDialog(loaded);
   }
 
-  function buildSelectDialog({ data, thread, url, title: chatTitle }) {
+  function buildSelectDialog({ data, thread, url, title: chatTitle, source }) {
     ensureStyles();
     const opener = document.activeElement;
     closeOthers('closeSelect');
@@ -2581,7 +2581,7 @@ ${rows}
       if (!selected.size) return;
       const picks = new Set(selected);
       close(true);
-      void startExport(undefined, { data, thread, url, title: chatTitle, selected: picks });
+      void startExport(undefined, { data, thread, url, title: chatTitle, source, selected: picks });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
@@ -2939,7 +2939,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const missed = thread.filter((m) => m.missed).length;
       const prepared = prepareExport(thread, {
         title: chatTitle, url, ...(missed ? { missed } : {}),
-        ...(!data?.chat_messages?.length ? { extraction: FALLBACK_SOURCE } : {}),
+        ...extractionMeta(data, source),
       }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
       // A multi-MB textarea is slow to lay out, so only the start is shown.
@@ -2968,7 +2968,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     const run = (action) => {
       const format = fmtSelect.value || prefs.format;
       close(true);
-      void startExport(format, { data, thread, url, title: chatTitle }, { action });
+      void startExport(format, { data, thread, url, title: chatTitle, source }, { action });
     };
     downloadBtn.addEventListener('click', () => run('download'));
     copyBtn.addEventListener('click', () => run('copy'));
@@ -3286,6 +3286,21 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   const SINGLE_RETRY_MS = 3000;
   const FALLBACK_SOURCE = 'copy-button fallback';
   const FALLBACK_LOST = 'no thinking, tools, attachments or timestamps';
+  const RPC_SOURCE = 'RPC route';
+
+  // What a file says about how it was read. The RPC mapping is built on
+  // guessed field names (docs/notes/rpc-route.md), so its files say so.
+  function extractionNote(extraction) {
+    return extraction === RPC_SOURCE ? 'response shape unconfirmed' : FALLBACK_LOST;
+  }
+
+  // The extraction label for an export's meta: the copy-button fallback
+  // (only it leaves the thread without API data) or the RPC route. API
+  // exports get none, so their files are unchanged.
+  function extractionMeta(data, source) {
+    if (!data?.chat_messages?.length) return { extraction: FALLBACK_SOURCE };
+    return source === RPC_SOURCE ? { extraction: RPC_SOURCE } : {};
+  }
 
   // Fetches the conversation and resolves the active thread (API, RPC, then
   // the copy-button fallback). Shared by full and selected exports. A 429
@@ -3326,7 +3341,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     if (data?.chat_messages?.length) {
       thread = buildActiveThread(data);
       source = route.kind === 'share' ? 'shared chat API'
-        : STATE.chatApiStatus ? 'RPC route' : 'conversation API';
+        : STATE.chatApiStatus ? RPC_SOURCE : 'conversation API';
     } else {
       if (!isRouteOpen(route)) {
         throw new Error('The page moved to another chat before the copy-button fallback could run; reopen the chat and export again.');
@@ -3340,8 +3355,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     return { data, thread, url, title: resolveTitle(data, route), source };
   }
 
-  // picked: { data, thread, selected } from the selection dialog (#23) or
-  // the preview (#22); without it the whole active thread is fetched and
+  // picked: { data, thread, source, selected } from the selection dialog
+  // (#23) or the preview (#22); without it the whole active thread is fetched and
   // exported. action: 'copy' or 'download' overrides the clipboard pref.
   async function startExport(formatOverride, picked = null, { action = null } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
@@ -3351,7 +3366,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     const format = formatOverride ?? prefs.format;
 
     try {
-      const { data, thread: fullThread, url, title } = picked ?? await loadThread(statusDiv);
+      const { data, thread: fullThread, url, title, source } = picked ?? await loadThread(statusDiv);
       // Only a chat route reaches the copy-button fallback, and only it
       // leaves the thread without API data, so a picked thread is judged
       // the same way.
@@ -3366,7 +3381,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
         ...(missed ? { missed } : {}),
-        ...(fallback ? { extraction: FALLBACK_SOURCE } : {}),
+        ...extractionMeta(data, source),
       });
       const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
       const archive = prefs.zipArchive && !copy;
