@@ -1,7 +1,7 @@
 {
   "project": "claude-ai-chat-exporter",
-  "updated_at": "2026-12-25T06:40:00Z",
-  "version": "2026.09.30.1",
+  "updated_at": "2026-12-25T08:30:00Z",
+  "version": "2026.12.15.1",
   "shared_chat_fix": {
     "issue": 2,
     "pull_request": 3,
@@ -35,7 +35,7 @@
   },
   "tests": {
     "command": "npm test",
-    "result": "310 tests: 310 passed"
+    "result": "350 tests: 350 passed"
   },
   "releases": {
     "issue": 17,
@@ -44,9 +44,12 @@
       "v2026.09.29.1",
       "v2026.09.29.2",
       "v2026.09.29.3",
-      "v2026.09.30.1"
+      "v2026.09.30.1",
+      "v2026.12.04.1",
+      "v2026.12.10.1",
+      "v2026.12.15.1"
     ],
-    "latest": "v2026.09.30.1",
+    "latest": "v2026.12.15.1",
     "status": "done"
   },
   "greasyfork": {
@@ -127,8 +130,9 @@
   ],
   "pending": [
     "#6 GitHub Support purge (maintainer)",
-    "Release the unreleased fixes on main (#72-#74, #77, #79-#81); needs the maintainer's OK",
+    "Release the unreleased fixes on main (#72-#74, #77, #79-#82, #84-#89); needs the maintainer's OK",
     "ConversationService RPC route: confirm the guessed shapes live",
+    "Artifact tool_use input and citation / web-search result shapes (#87): confirm live",
     "Tampermonkey-installed E2E (optional)"
   ],
   "resume_point": {
