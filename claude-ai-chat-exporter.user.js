@@ -414,7 +414,10 @@
       }
     }
     switch (type) {
-      case 'text': return { type, text: body.text ?? '' };
+      // Citations are kept as given, so sources list the same as for the API.
+      case 'text': return {
+        type, text: body.text ?? '', ...(Array.isArray(body.citations) ? { citations: body.citations } : {}),
+      };
       case 'thinking': return { type, thinking: body.thinking ?? body.text ?? '' };
       case 'tool_use': return {
         type, id: body.id ?? null, name: body.name ?? body.toolName ?? 'tool',
