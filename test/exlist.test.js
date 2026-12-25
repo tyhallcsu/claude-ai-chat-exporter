@@ -171,3 +171,134 @@ test('exlist: findLeafByLatest falls back to the highest index, in any order', (
   }
   assert.equal(leafOf(api, branchy(['2030-01-03T00:00:00Z', '2030-01-02T00:00:00Z'])), 'm2');
 });
+
+// ---------- cut41 item 1: the plain project list is not trusted blindly ----------
+
+// projects/<id>/conversations returns `plain`; conversations_v2 pages come
+// from v2(offset) (a response, or a status number).
+function plainFetch(plain, v2) {
+  const urls = [];
+  const fn = async (url) => {
+    urls.push(url);
+    if (url.endsWith('/conversations')) return jsonRes(200, plain);
+    const m = url.match(/conversations_v2\?limit=50&offset=(\d+)$/);
+    if (m) {
+      const r = v2(Number(m[1]));
+      return typeof r === 'number' ? jsonRes(r, {}) : jsonRes(200, r);
+    }
+    return jsonRes(404, {});
+  };
+  return { fn, urls };
+}
+
+test('exlist: a plain list with has_more: true is completed from conversations_v2', async () => {
+  const { fn, urls } = plainFetch({ data: page(0, 50), has_more: true },
+    (offset) => (offset === 0 ? { data: page(0, 50) } : { data: page(50, 20) }));
+  const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+  assert.equal(chats.length, 70);
+  assert.equal('incomplete' in chats, false);
+  assert.equal(urls.length, 3);
+});
+
+test('exlist: a plain list with has_more: true and no v2 is flagged incomplete', async () => {
+  const { fn } = plainFetch({ data: page(0, 50), has_more: true }, () => 404);
+  const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+  assert.equal(chats.length, 50);
+  assert.equal(chats.incomplete, true);
+  assert.equal(chats.incompleteReason, 'conversations has more pages; conversations_v2 404');
+});
+
+test('exlist: an empty plain list falls through to conversations_v2', async () => {
+  const { fn } = plainFetch([], (offset) => (offset === 0 ? { data: page(0, 30) } : { data: [] }));
+  const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+  assert.equal(chats.length, 30);
+  const none = plainFetch([], () => 404);
+  assert.equal((await load({ fetch: none.fn }).api.listProjectChats('org-1', 'p-1')).length, 0);
+});
+
+test('exlist: a full-page wrapped plain list is merged with conversations_v2', async () => {
+  const { fn } = plainFetch({ data: page(0, 50) }, (offset) => (offset === 0 ? { data: page(0, 50) } : { data: page(50, 5) }));
+  const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+  assert.equal(chats.length, 55);
+  // A bare array, or a short wrapped list, is still the whole answer.
+  for (const plain of [page(0, 60), { data: page(0, 3) }, { data: page(0, 50), has_more: false }]) {
+    const one = plainFetch(plain, () => { throw new Error('v2 should not be read'); });
+    const got = await load({ fetch: one.fn }).api.listProjectChats('org-1', 'p-1');
+    assert.equal(got.length, Array.isArray(plain) ? 60 : plain.data.length);
+    assert.equal(one.urls.length, 1);
+  }
+});
+
+// ---------- cut41 item 2: pages that add nothing stop the reader ----------
+
+test('exlist: an endpoint that ignores offset stops after 2 requests, flagged', async () => {
+  const urls = [];
+  const fn = async (url) => {
+    urls.push(url);
+    return url.includes('chat_conversations_v2?') ? jsonRes(200, { data: page(0, 50) }) : jsonRes(404, {});
+  };
+  const chats = await load({ fetch: fn }).api.listRecentChats('org-1');
+  assert.equal(urls.length, 2);
+  assert.equal(chats.length, 50);
+  assert.equal(chats.incomplete, true);
+  assert.equal(chats.incompleteReason, 'page 2 added no new chats');
+});
+
+// ---------- cut41 item 3: transient chat failures are retried ----------
+
+test('exlist: a rejected fetch is reported as an API network error', async () => {
+  const env = load({ fetch: async () => { throw new TypeError('Failed to fetch'); } });
+  const err = await env.api.fetchProjectChat('chat-1').then(() => null, (e) => e);
+  assert.equal(err.message, 'API network error');
+  assert.equal(err.network, true);
+  assert.equal(err.status, null);
+});
+
+function flakyProject(chatAnswer) {
+  const seen = {};
+  const list = { data: [{ uuid: 'chat-1', name: 'One' }, { uuid: 'chat-2', name: 'Two' }] };
+  const env = load({
+    pathname: `/project/${PROJECT}`, fakeClock: true,
+    fetch: async (url) => {
+      if (url.endsWith('/conversations')) return jsonRes(200, list);
+      const m = url.match(/chat_conversations\/([^?]+)\?/);
+      if (m) {
+        seen[m[1]] = (seen[m[1]] ?? 0) + 1;
+        const r = chatAnswer(m[1], seen[m[1]]);
+        if (r === 'reject') throw new TypeError('Failed to fetch');
+        return r ? jsonRes(r, {}) : jsonRes(200, chatData(m[1]));
+      }
+      return jsonRes(404, {});
+    },
+  });
+  return { env, seen };
+}
+
+test('exlist: a 503 then 200 exports the chat after one retry', async () => {
+  const { env, seen } = flakyProject((id, n) => (id === 'chat-1' && n === 1 ? 503 : 0));
+  const t0 = env.clock.now();
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(seen['chat-1'], 2);
+  assert.equal(manifest.exported, 2);
+  assert.equal(manifest.failed, 0);
+  assert.ok(env.clock.now() - t0 >= 5000, 'the retry waited');
+});
+
+test('exlist: a network error is retried, then reported as API network error', async () => {
+  const { env, seen } = flakyProject((id) => (id === 'chat-1' ? 'reject' : 0));
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(seen['chat-1'], 3); // first try + 2 retries
+  assert.equal(manifest.chats[0].status, 'failed');
+  assert.equal(manifest.chats[0].error, 'API network error');
+  assert.equal(manifest.chats[1].status, 'ok');
+});
+
+test('exlist: 401, 403 and 404 are never retried', async () => {
+  for (const code of [401, 403, 404]) {
+    const { env, seen } = flakyProject((id) => (id === 'chat-1' ? code : 0));
+    const manifest = await env.api.startProjectExport('markdown');
+    // 403/404 also try the RPC route once, but the REST GET runs once.
+    assert.equal(seen['chat-1'], 1, String(code));
+    assert.equal(manifest.chats[0].status, 'failed');
+  }
+});
