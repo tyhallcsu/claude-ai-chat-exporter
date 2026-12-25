@@ -2018,6 +2018,8 @@ ${rows}
       title: meta.title,
       conversation_id: data?.uuid ?? null,
       source_url: meta.url ?? null,
+      ...(meta.extraction ? { extraction: meta.extraction } : {}),
+      ...(meta.missed ? { missed_messages: meta.missed } : {}),
       format,
       export_file: exportName,
       attachments: atts.manifest,
@@ -2932,7 +2934,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const format = fmtSelect.value || prefs.format;
       const rules = redactionRules();
       const missed = thread.filter((m) => m.missed).length;
-      const prepared = prepareExport(thread, { title: chatTitle, url, ...(missed ? { missed } : {}) }, rules);
+      const prepared = prepareExport(thread, {
+        title: chatTitle, url, ...(missed ? { missed } : {}),
+        ...(!data?.chat_messages?.length ? { extraction: FALLBACK_SOURCE } : {}),
+      }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
       // A multi-MB textarea is slow to lay out, so only the start is shown.
       // Download and Copy render the full export again.
