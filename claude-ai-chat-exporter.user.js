@@ -670,10 +670,16 @@
     const out = await paged(`${base}/conversations_v2`, 'conversations_v2');
     if (out) { out.push(...keep(entries)); return out; }
     if (!plain) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
-    const kept = keep(entries);
-    return more
-      ? Object.assign(kept, { incomplete: true, incompleteReason: `conversations has more pages; ${failures.at(-1)}` })
-      : kept;
+    // v2 failed. An empty plain answer is "no chats" only when v2 is missing
+    // (404); any other failure is reported, never shown as an empty project.
+    // Plain entries that weren't the whole answer are kept, flagged.
+    const v2Failure = failures.at(-1);
+    if (!entries.length) {
+      if (/ 404$/.test(v2Failure)) return [];
+      throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
+    }
+    const why = more ? 'conversations has more pages' : 'conversations returned a full page';
+    return Object.assign(keep(entries), { incomplete: true, incompleteReason: `${why}; ${v2Failure}` });
   }
 
   // Lists the account's recent chats (#25) with GETs only, through the same
@@ -1849,6 +1855,11 @@ ${rows}
   // under 4 GB by ZIP_MAX_BYTES.
   const ZIP_MAX_BYTES = 256 * 1024 * 1024;
   const ZIP_FULL_REASON = 'Archive size limit reached.';
+  const ZIP_MAX_ENTRIES = 0xffff;
+  const ZIP_FILES_REASON = 'Archive file limit reached.';
+  // A batch ZIP with less than this left (or less than its smallest chat so
+  // far) counts as full: later chats would only be fetched to be skipped.
+  const ZIP_NEARLY_FULL = 64 * 1024;
   const TEXT_EXTS = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|ts|py|rb|go|rs|java|c|cpp|h|sh|ya?ml|toml|ini|log|sql)$/i;
 
   let crcTable = null;
@@ -2793,7 +2804,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       // startProjectExport reads the flag off the chat list for the manifest.
       if (gap) Object.assign(picks, { incomplete: true, incompleteReason: gap });
       close(true);
-      void startProjectExport(fmtSelect.value || prefs.format, { chats: picks, projectId, label });
+      void startProjectExport(fmtSelect.value || prefs.format,
+        { chats: picks, projectId, label, all: picks.length === chats.length });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
@@ -3128,10 +3140,12 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   // (#25): sequential, rate-limited GETs, one file per chat plus a JSON
   // manifest, a Cancel button, and per-chat errors that don't stop the batch.
   // Always downloads; the clipboard option doesn't apply to many files.
-  // picked: { chats, projectId, label } from the batch dialog (#25); without
-  // it the open project's chats are listed and all of them exported.
-  // zipBudget: archive byte limit (tests pass a small one).
-  async function startProjectExport(formatOverride, picked = null, { zipBudget = ZIP_MAX_BYTES } = {}) {
+  // picked: { chats, projectId, label, all } from the batch dialog (#25);
+  // all: every listed chat was picked. Without it the open project's chats
+  // are listed and all of them exported.
+  // zipBudget, zipEntryLimit: archive byte and file limits (tests pass small ones).
+  async function startProjectExport(formatOverride, picked = null,
+    { zipBudget = ZIP_MAX_BYTES, zipEntryLimit = ZIP_MAX_ENTRIES } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return null; }
     STATE.isExporting = true;
     const kind = picked ? 'Batch' : 'Project';
@@ -3163,13 +3177,23 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         if (!chats.length) throw new Error('This project has no chats to export.');
       }
       const listGap = chats.incomplete ? chats.incompleteReason : null;
+      // A gap in the list only matters to the status when the batch meant
+      // the whole list; chats the user picked are all there. The manifest
+      // always records it.
+      const listWarn = picked && !picked.all ? null : listGap;
       if (!chats.length) throw new Error('No chats selected.');
       const stamp = datestamp();
       const total = chats.length;
       let failed = 0;
       // One ZIP (#24): files are collected here and downloaded once at the end.
       const names = uniqueNamer();
-      const zip = prefs.projectZip ? { entries: [], unique: uniqueNamer(), budget: { left: zipBudget }, full: false } : null;
+      // full: the reason the archive stopped the batch, or null; smallest:
+      // the smallest chat file added so far.
+      const zip = prefs.projectZip
+        ? { entries: [], unique: uniqueNamer(), budget: { left: zipBudget }, full: null, smallest: Infinity }
+        : null;
+      // Stops the batch: later chats stay unfetched and are listed skipped.
+      const fillZip = (reason) => { zip.full = reason; ctl.cancelled = true; };
 
       const { results, cancelled } = await runBatch(chats, async (chat, i) => {
         if (!ctl.cancelled) {
@@ -3189,17 +3213,23 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           // A chat too big for what is left is skipped alone; smaller later
           // chats may still fit.
           if (bytes.length > zip.budget.left) return { skipped: ZIP_FULL_REASON };
-          zip.budget.left -= bytes.length;
           const filename = zip.unique(`${base}.${ext}`);
-          zip.entries.push({ name: filename, data: bytes });
-          const atts = collectAttachments(thread, { dir: `${base}_attachments`, unique: zip.unique, budget: zip.budget });
-          zip.entries.push(...atts.files);
-          // A full archive stops the batch: later chats would only be fetched
-          // to be thrown away, so they stay unfetched and are listed skipped.
-          if (zip.budget.left <= 0) {
-            zip.full = true;
-            ctl.cancelled = true;
+          const budget = { left: zip.budget.left - bytes.length };
+          const atts = collectAttachments(thread, { dir: `${base}_attachments`, unique: zip.unique, budget });
+          // One entry stays free for manifest.json. A chat whose files don't
+          // fit is left out, and nothing later can fit either.
+          if (zip.entries.length + 1 + atts.files.length + 1 > zipEntryLimit) {
+            fillZip(ZIP_FILES_REASON);
+            return { skipped: ZIP_FILES_REASON };
           }
+          zip.budget.left = budget.left;
+          zip.smallest = Math.min(zip.smallest, bytes.length);
+          zip.entries.push({ name: filename, data: bytes }, ...atts.files);
+          // Only a chat left out makes the archive full: after the last chat
+          // there is nothing left to stop.
+          const more = i + 1 < total;
+          if (more && zip.entries.length + 1 >= zipEntryLimit) fillZip(ZIP_FILES_REASON);
+          else if (more && zip.budget.left < Math.min(ZIP_NEARLY_FULL, zip.smallest)) fillZip(ZIP_FULL_REASON);
           return { filename, messages: thread.length, attachments: atts.manifest };
         }
         const filename = names(`${base}_${stamp}.${ext}`);
@@ -3232,7 +3262,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         chats: chats.map((chat, i) => {
           const r = results[i];
           const name = redactName(chat.name);
-          if (!r) return { uuid: chat.id, name, status: 'skipped', ...(stopped ? { reason: ZIP_FULL_REASON } : {}) };
+          if (!r) return { uuid: chat.id, name, status: 'skipped', ...(stopped ? { reason: zip.full } : {}) };
           if (r.ok && r.value.skipped) return { uuid: chat.id, name, status: 'skipped', reason: r.value.skipped };
           if (!r.ok) return { uuid: chat.id, name, status: 'failed', error: r.error };
           return {
@@ -3251,10 +3281,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       }
 
       const summary = `Exported ${exported} of ${total} chats` +
-        (failed ? `, ${failed} failed` : '') + (full ? '; the archive size limit was reached' : '') + (cancelled && !stopped ? ', cancelled' : '') +
-        (listGap ? `; the chat list is incomplete (${listGap})` : '') +
+        (failed ? `, ${failed} failed` : '') + (full ? `; the archive ${zip.full === ZIP_FILES_REASON ? 'file' : 'size'} limit was reached` : '') + (cancelled && !stopped ? ', cancelled' : '') +
+        (listWarn ? `; the chat list is incomplete (${listWarn})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
-      setStatusState(statusDiv, failed || cancelled || full || listGap ? 'error' : 'success');
+      setStatusState(statusDiv, failed || cancelled || full || listWarn ? 'error' : 'success');
       text.textContent = summary;
       notify(summary);
       void refreshUsage();
