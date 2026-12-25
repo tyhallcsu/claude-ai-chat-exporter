@@ -414,7 +414,10 @@
       }
     }
     switch (type) {
-      case 'text': return { type, text: body.text ?? '' };
+      // Citations are kept as given, so sources list the same as for the API.
+      case 'text': return {
+        type, text: body.text ?? '', ...(Array.isArray(body.citations) ? { citations: body.citations } : {}),
+      };
       case 'thinking': return { type, thinking: body.thinking ?? body.text ?? '' };
       case 'tool_use': return {
         type, id: body.id ?? null, name: body.name ?? body.toolName ?? 'tool',
@@ -1356,7 +1359,7 @@
       meta.selection ? `- **Selection:** ${meta.selection.selected} of ${meta.selection.total} messages` : null,
       meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
       meta.missed ? `- **Missed:** ${missedText(meta.missed)}` : null,
-      meta.extraction ? `- **Read from:** ${meta.extraction} (${FALLBACK_LOST})` : null,
+      meta.extraction ? `- **Read from:** ${meta.extraction} (${extractionNote(meta.extraction)})` : null,
       '',
       '---',
       '',
@@ -1704,7 +1707,7 @@
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${FALLBACK_LOST})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${extractionNote(meta.extraction)})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -2015,6 +2018,8 @@ ${rows}
       title: meta.title,
       conversation_id: data?.uuid ?? null,
       source_url: meta.url ?? null,
+      ...(meta.extraction ? { extraction: meta.extraction } : {}),
+      ...(meta.missed ? { missed_messages: meta.missed } : {}),
       format,
       export_file: exportName,
       attachments: atts.manifest,
@@ -2071,7 +2076,7 @@ ${rows}
 #tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-select {
   --tce-bg: #0f172a; --tce-fg: #e2e8f0; --tce-muted: #94a3b8; --tce-border: rgba(148,163,184,.22);
   --tce-surface: #1e293b; --tce-accent: #d97757; --tce-accent-fg: #fff; --tce-focus: #60a5fa;
-  --tce-ok: #15803d; --tce-err: #b91c1c; --tce-info: #1d4ed8;
+  --tce-ok: #15803d; --tce-err: #b91c1c; --tce-warn: #b45309; --tce-info: #1d4ed8;
   --tce-use-ok: #3b82f6; --tce-use-warn: #d97706; --tce-use-danger: #dc2626;
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; box-sizing: border-box;
 }
@@ -2201,6 +2206,7 @@ ${rows}
 }
 #tyhallcsu-claude-exporter-status[data-state="success"] { background: var(--tce-ok); }
 #tyhallcsu-claude-exporter-status[data-state="error"] { background: var(--tce-err); }
+#tyhallcsu-claude-exporter-status[data-state="warning"] { background: var(--tce-warn); }
 #tyhallcsu-claude-exporter-status .tce-dismiss { padding: 0 7px; font-size: 14px; line-height: 1.3; }
 #tyhallcsu-claude-exporter-status .tce-cancel { margin-left: 10px; padding: 2px 8px; font: inherit; color: inherit; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.6); border-radius: 6px; cursor: pointer; }
 #tyhallcsu-claude-exporter-panel .tce-project { width: 100%; margin: 2px 0 6px; padding: 6px 8px; font: inherit; font-size: 12px; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 6px; cursor: pointer; }
@@ -2267,12 +2273,14 @@ ${rows}
     }
   }
 
-  // Success and progress messages go away after ms. Errors stay until the
-  // close button is pressed, so the detail can be read.
+  // Success and progress messages go away after ms. Errors, and warnings
+  // about lost or uncopied content, stay until the close button is pressed,
+  // so the detail can be read.
   function settleStatus(status, ms) {
-    if (status.getAttribute('data-state') !== 'error') { setTimeout(() => status.remove(), ms); return; }
+    const state = status.getAttribute('data-state');
+    if (state !== 'error' && state !== 'warning') { setTimeout(() => status.remove(), ms); return; }
     const dismiss = el('button', { type: 'button', className: 'tce-cancel tce-dismiss', textContent: '×', title: 'Dismiss' },
-      { 'aria-label': 'Dismiss error message' });
+      { 'aria-label': `Dismiss ${state} message` });
     dismiss.addEventListener('click', () => status.remove());
     status.append(dismiss);
   }
@@ -2500,7 +2508,7 @@ ${rows}
     buildSelectDialog(loaded);
   }
 
-  function buildSelectDialog({ data, thread, url, title: chatTitle }) {
+  function buildSelectDialog({ data, thread, url, title: chatTitle, source }) {
     ensureStyles();
     const opener = document.activeElement;
     closeOthers('closeSelect');
@@ -2573,7 +2581,7 @@ ${rows}
       if (!selected.size) return;
       const picks = new Set(selected);
       close(true);
-      void startExport(undefined, { data, thread, url, title: chatTitle, selected: picks });
+      void startExport(undefined, { data, thread, url, title: chatTitle, source, selected: picks });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
@@ -2929,7 +2937,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const format = fmtSelect.value || prefs.format;
       const rules = redactionRules();
       const missed = thread.filter((m) => m.missed).length;
-      const prepared = prepareExport(thread, { title: chatTitle, url, ...(missed ? { missed } : {}) }, rules);
+      const prepared = prepareExport(thread, {
+        title: chatTitle, url, ...(missed ? { missed } : {}),
+        ...extractionMeta(data, source),
+      }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
       // A multi-MB textarea is slow to lay out, so only the start is shown.
       // Download and Copy render the full export again.
@@ -2957,7 +2968,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     const run = (action) => {
       const format = fmtSelect.value || prefs.format;
       close(true);
-      void startExport(format, { data, thread, url, title: chatTitle }, { action });
+      void startExport(format, { data, thread, url, title: chatTitle, source }, { action });
     };
     downloadBtn.addEventListener('click', () => run('download'));
     copyBtn.addEventListener('click', () => run('copy'));
@@ -3176,11 +3187,16 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           text.textContent = `Exporting chat ${i + 1} of ${total}${failed ? ` (${failed} failed)` : ''}...`;
         }
         const data = await fetchProjectChat(chat.id);
+        // A REST failure that still gave messages was read over RPC, so the
+        // file is labelled like a single export of that chat.
+        const extraction = extractionMeta(data, STATE.chatApiStatus ? RPC_SOURCE : null);
         const rawThread = buildActiveThread(data);
         if (!rawThread.length) throw new Error('No messages were captured.');
         const rawTitle = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
           ? data.name.trim() : (chat.name || 'Claude conversation');
-        const { thread, meta } = prepareExport(rawThread, { title: rawTitle, url: `https://claude.ai/chat/${chat.id}` }, rules);
+        const { thread, meta } = prepareExport(rawThread, {
+          title: rawTitle, url: `https://claude.ai/chat/${chat.id}`, ...extraction,
+        }, rules);
         const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
         const base = redactedFileBase(rawTitle, chat.id, rules);
@@ -3200,11 +3216,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
             zip.full = true;
             ctl.cancelled = true;
           }
-          return { filename, messages: thread.length, attachments: atts.manifest };
+          return { filename, messages: thread.length, attachments: atts.manifest, ...extraction };
         }
         const filename = names(`${base}_${stamp}.${ext}`);
         downloadFile(content, filename, mime);
-        return { filename, messages: thread.length };
+        return { filename, messages: thread.length, ...extraction };
       }, {
         ctl,
         onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
@@ -3238,6 +3254,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           return {
             uuid: chat.id, name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
             ...(r.value.attachments ? { attachments: r.value.attachments } : {}),
+            ...(r.value.extraction ? { extraction: r.value.extraction } : {}),
           };
         }),
       };
@@ -3275,6 +3292,21 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   const SINGLE_RETRY_MS = 3000;
   const FALLBACK_SOURCE = 'copy-button fallback';
   const FALLBACK_LOST = 'no thinking, tools, attachments or timestamps';
+  const RPC_SOURCE = 'RPC route';
+
+  // What a file says about how it was read. The RPC mapping is built on
+  // guessed field names (docs/notes/rpc-route.md), so its files say so.
+  function extractionNote(extraction) {
+    return extraction === RPC_SOURCE ? 'response shape unconfirmed' : FALLBACK_LOST;
+  }
+
+  // The extraction label for an export's meta: the copy-button fallback
+  // (only it leaves the thread without API data) or the RPC route. API
+  // exports get none, so their files are unchanged.
+  function extractionMeta(data, source) {
+    if (!data?.chat_messages?.length) return { extraction: FALLBACK_SOURCE };
+    return source === RPC_SOURCE ? { extraction: RPC_SOURCE } : {};
+  }
 
   // Fetches the conversation and resolves the active thread (API, RPC, then
   // the copy-button fallback). Shared by full and selected exports. A 429
@@ -3315,7 +3347,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     if (data?.chat_messages?.length) {
       thread = buildActiveThread(data);
       source = route.kind === 'share' ? 'shared chat API'
-        : STATE.chatApiStatus ? 'RPC route' : 'conversation API';
+        : STATE.chatApiStatus ? RPC_SOURCE : 'conversation API';
     } else {
       if (!isRouteOpen(route)) {
         throw new Error('The page moved to another chat before the copy-button fallback could run; reopen the chat and export again.');
@@ -3329,8 +3361,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     return { data, thread, url, title: resolveTitle(data, route), source };
   }
 
-  // picked: { data, thread, selected } from the selection dialog (#23) or
-  // the preview (#22); without it the whole active thread is fetched and
+  // picked: { data, thread, source, selected } from the selection dialog
+  // (#23) or the preview (#22); without it the whole active thread is fetched and
   // exported. action: 'copy' or 'download' overrides the clipboard pref.
   async function startExport(formatOverride, picked = null, { action = null } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
@@ -3340,7 +3372,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     const format = formatOverride ?? prefs.format;
 
     try {
-      const { data, thread: fullThread, url, title } = picked ?? await loadThread(statusDiv);
+      const { data, thread: fullThread, url, title, source } = picked ?? await loadThread(statusDiv);
       // Only a chat route reaches the copy-button fallback, and only it
       // leaves the thread without API data, so a picked thread is judged
       // the same way.
@@ -3355,7 +3387,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
         ...(missed ? { missed } : {}),
-        ...(fallback ? { extraction: FALLBACK_SOURCE } : {}),
+        ...extractionMeta(data, source),
       });
       const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
       const archive = prefs.zipArchive && !copy;
@@ -3363,24 +3395,26 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
       const warn = (missed ? ` (${missedText(missed)})` : '') +
         (fallback ? ` (${FALLBACK_SOURCE}: ${FALLBACK_LOST})` : '');
+      // A warning stays on screen like an error; a clean export fades out.
+      const done = warn ? 'warning' : 'success';
 
       if (copy) {
         const copied = await Promise.resolve(copyToClipboard(content));
         if (!copied) throw new Error('Clipboard write failed');
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)${warn}`;
-        notify(`Copied ${format} to clipboard`);
+        notify(`Copied ${format} to clipboard${warn}`);
       } else if (archive) {
         const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
         downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Done. Downloaded ${zipName}${warn}`;
-        notify(`Downloaded ${zipName}`);
+        notify(`Downloaded ${zipName}${warn}`);
       } else {
         downloadFile(content, filename, mime);
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Done. Downloaded ${filename}${warn}`;
-        notify(`Downloaded ${filename}`);
+        notify(`Downloaded ${filename}${warn}`);
       }
       void refreshUsage();
     } catch (error) {

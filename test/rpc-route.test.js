@@ -269,3 +269,132 @@ test('mapper: unknown block kinds pass through and are ignored by the renderer',
   assert.deepEqual({ ...api.normalizeRpcBlock('plain') }, { type: 'text', text: 'plain' });
   assert.deepEqual({ ...api.normalizeRpcBlock({ image: { mediaType: 'image/png' } }) }, { type: 'image' });
 });
+
+// ---------- cut70 items 7 and 8: RPC citations, RPC exports labelled ----------
+
+const RPC_NOTE = 'RPC route (response shape unconfirmed)';
+const rpcEnv = (extra = {}) => {
+  const { fn } = routeFetch({ rpc: { GetConversationTree: () => jsonRes(200, structuredClone(RPC_BODY)) } });
+  return load({ pathname: CHAT_PATH, fetch: fn, ...extra });
+};
+
+test('cut70 item 8: an RPC export says so in Markdown, HTML and JSON', async () => {
+  const md = rpcEnv();
+  await md.api.startExport('markdown');
+  assert.ok(blobText(md).includes(`\n- **Read from:** ${RPC_NOTE}\n`), blobText(md));
+  assert.match(statusText(md), /^Done\. Downloaded [^ ]+\.md$/, 'no warning: nothing was lost');
+
+  const html = rpcEnv();
+  await html.api.startExport('html');
+  assert.match(blobText(html), /<div class="meta">[^\n]* · read from the RPC route \(response shape unconfirmed\)/);
+
+  const json = rpcEnv();
+  await json.api.startExport('json');
+  assert.equal(JSON.parse(blobText(json)).extraction, 'RPC route');
+});
+
+test('cut70 item 8: preview and selection of an RPC chat are labelled; a REST export is not', async () => {
+  const env = rpcEnv();
+  const loaded = await env.api.loadThread({ textContent: '' });
+  assert.equal(loaded.source, 'RPC route');
+  env.api.buildPreviewDialog(loaded);
+  const dlg = env.ctx.document.getElementById('tyhallcsu-claude-exporter-preview');
+  assert.ok(env.walk(dlg).find((n) => n.className === 'tce-preview').value.includes(`\n- **Read from:** ${RPC_NOTE}\n`));
+
+  const sel = rpcEnv();
+  const picked = await sel.api.loadThread({ textContent: '' });
+  sel.api.buildSelectDialog(picked);
+  const sdlg = sel.ctx.document.getElementById('tyhallcsu-claude-exporter-select');
+  const btn = (t) => sel.walk(sdlg).find((n) => n.tagName === 'BUTTON' && n.textContent === t);
+  btn('Select all').dispatch('click');
+  sel.api.savePref('format', 'json');
+  btn('Export selected').dispatch('click');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(JSON.parse(sel.blobs.at(-1).parts.join('')).extraction, 'RPC route');
+
+  const { fn } = routeFetch({ rest: jsonRes(200, fixture('owned-branched.json')) });
+  const rest = load({ pathname: CHAT_PATH, fetch: fn });
+  await rest.api.startExport('json');
+  assert.equal('extraction' in JSON.parse(blobText(rest)), false);
+});
+
+test('cut70 item 7: RPC text blocks keep their citations, so sources are listed', async () => {
+  const { api } = load();
+  const cites = [{ url: 'https://ex.org/a', title: 'A' }];
+  const norm = (b) => JSON.parse(JSON.stringify(api.normalizeRpcBlock(b)));
+  assert.deepEqual(norm({ type: 'text', text: 'X', citations: cites }), { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(norm({ text: { text: 'X', citations: cites } }), { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(norm({ type: 'text', text: 'X' }), { type: 'text', text: 'X' });
+
+  const body = structuredClone(RPC_BODY);
+  body.conversation.chatMessages[4].content[0].citations = cites;
+  const { fn } = routeFetch({ rpc: { GetConversationTree: () => jsonRes(200, body) } });
+  const env = load({ pathname: CHAT_PATH, fetch: fn });
+  await env.api.startExport('markdown');
+  assert.ok(blobText(env).includes('Totals added.\n\n**Sources**\n\n1. [A](<https://ex.org/a>)'), blobText(env));
+});
+
+// Review of PR #91: every export read through the RPC route is labelled,
+// including a scheduled-task chat exported in a project batch.
+test('review #91: a project export of a chat read through the RPC route is labelled', async () => {
+  const PROJECT = '11111111-2222-4333-8444-555555555555';
+  const env = load({
+    pathname: `/project/${PROJECT}`, fakeClock: true, title: 'Synthetic Project - Claude',
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, { data: [{ uuid: CHAT_ID, name: 'Scheduled' }] });
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(manifest.exported, 1, JSON.stringify(manifest));
+  const md = env.blobs[0].parts.join('');
+  assert.ok(md.includes(`\n- **Read from:** ${RPC_NOTE}\n`), md);
+});
+
+// A batch mixes chats read over REST and over RPC: only the RPC ones are
+// labelled, in their files and in the manifest, whatever the format.
+test('review #91: a batch export labels each RPC-read chat, in its file and the manifest, and no REST chat', async () => {
+  const RPC_CHAT = CHAT_ID;
+  const REST_CHAT = '00000000-0000-4000-8000-0000000000bb';
+  const env = load({
+    pathname: CHAT_PATH, fakeClock: true,
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.includes(`/chat_conversations/${REST_CHAT}`)) return jsonRes(200, fixture('owned-branched.json'));
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('json', {
+    chats: [{ id: RPC_CHAT, name: 'Scheduled' }, { id: REST_CHAT, name: 'Plain' }], projectId: null, label: 'Picked',
+  });
+  assert.equal(manifest.exported, 2, JSON.stringify(manifest));
+  const files = env.blobs.slice(0, 2).map((b) => JSON.parse(b.parts.join('')));
+  assert.equal(files[0].extraction, 'RPC route');
+  assert.equal('extraction' in files[1], false);
+  assert.equal(manifest.chats[0].extraction, 'RPC route');
+  assert.equal('extraction' in manifest.chats[1], false);
+});
+
+test('review #91: a project ZIP manifest labels an RPC-read chat', async () => {
+  const PROJECT = '11111111-2222-4333-8444-555555555555';
+  const env = load({
+    pathname: `/project/${PROJECT}`, fakeClock: true, title: 'Synthetic Project - Claude',
+    gmStore: { projectZip: true },
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, { data: [{ uuid: CHAT_ID, name: 'Scheduled' }] });
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(manifest.archive, 'zip');
+  assert.equal(manifest.chats[0].status, 'ok', JSON.stringify(manifest));
+  assert.equal(manifest.chats[0].extraction, 'RPC route');
+});
