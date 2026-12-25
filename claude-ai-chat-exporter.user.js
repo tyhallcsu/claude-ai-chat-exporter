@@ -168,12 +168,17 @@
       ? { kind: 'chat', id: parts[0] } : null;
   }
 
+  // True while the page still shows the chat or share route.
+  function isRouteOpen(route) {
+    const now = getRouteFromUrl();
+    return !!route && now?.kind === route.kind && now.id === route.id;
+  }
+
   function getOrgIdFromCookie() {
     return document.cookie.match(/lastActiveOrg=([^;]+)/)?.[1] ?? null;
   }
 
-  async function fetchConversationData() {
-    const route = getRouteFromUrl();
+  async function fetchConversationData(route = getRouteFromUrl()) {
     if (!route) return null;
     return route.kind === 'share' ? fetchShareData(route.id) : fetchChatData(route.id);
   }
@@ -1795,15 +1800,18 @@ ${rows}
 
   // ---------- title resolution ----------
 
-  function resolveTitle(data) {
+  // route: the chat the title is for; the page title and heading are only
+  // read while the page still shows that chat.
+  function resolveTitle(data, route = getRouteFromUrl()) {
     const apiTitle = data?.name?.trim();
     if (apiTitle && !/^new conversation$/i.test(apiTitle)) return apiTitle;
+    if (!isRouteOpen(route)) return 'Claude conversation';
 
     const el = document.querySelector(SELECTORS.conversationTitle);
     const dom = el?.textContent?.trim();
     if (dom && dom !== 'Claude' && !/new conversation/i.test(dom)) return dom;
 
-    if (getRouteFromUrl()?.kind === 'share') {
+    if (route?.kind === 'share') {
       const docTitle = document.title.replace(/\s*[-|]\s*Claude\s*$/i, '').trim();
       if (docTitle && docTitle !== 'Claude') return docTitle;
     }
@@ -3275,15 +3283,18 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   // 404 otherwise never are. The URL is captured before any await and the
   // title right after loading, so an export from the non-modal selection
   // dialog keeps describing the chat that was loaded even if claude.ai
-  // navigates elsewhere meanwhile.
+  // navigates elsewhere meanwhile. The route is captured with the URL, so
+  // the retry, the copy-button fallback and the title all read that chat:
+  // the fallback refuses to run once the page shows another chat.
   async function loadThread(statusDiv) {
-    if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
+    const route = getRouteFromUrl();
+    if (!route) throw new Error('Open a chat or shared chat to export.');
     const url = window.location.href;
     const fetchOnce = () => {
       STATE.chatApiStatus = null;
       STATE.chatApiNetworkError = false;
       STATE.rpcFailures = [];
-      return fetchConversationData();
+      return fetchConversationData(route);
     };
     statusDiv.textContent = 'Fetching conversation...';
     let data = await fetchOnce();
@@ -3303,16 +3314,19 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     let source;
     if (data?.chat_messages?.length) {
       thread = buildActiveThread(data);
-      source = getRouteFromUrl()?.kind === 'share' ? 'shared chat API'
+      source = route.kind === 'share' ? 'shared chat API'
         : STATE.chatApiStatus ? 'RPC route' : 'conversation API';
     } else {
+      if (!isRouteOpen(route)) {
+        throw new Error('The page moved to another chat before the copy-button fallback could run; reopen the chat and export again.');
+      }
       statusDiv.textContent = fallbackStatusText(STATE.chatApiStatus, STATE.rpcFailures);
       thread = await extractViaDomFallback(statusDiv, STATE.chatApiStatus, STATE.rpcFailures);
       source = FALLBACK_SOURCE;
     }
 
     if (!thread.some((m) => !m.missed)) throw new Error('No messages were captured.');
-    return { data, thread, url, title: resolveTitle(data), source };
+    return { data, thread, url, title: resolveTitle(data, route), source };
   }
 
   // picked: { data, thread, selected } from the selection dialog (#23) or
