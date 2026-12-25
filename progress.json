@@ -1,6 +1,6 @@
 {
   "project": "claude-ai-chat-exporter",
-  "updated_at": "2026-12-05T01:05:53Z",
+  "updated_at": "2026-12-25T00:45:00Z",
   "version": "2026.09.30.1",
   "shared_chat_fix": {
     "issue": 2,
@@ -35,7 +35,7 @@
   },
   "tests": {
     "command": "npm test",
-    "result": "75 tests: 74 passed, 1 todo"
+    "result": "282 tests: 282 passed"
   },
   "releases": {
     "issue": 17,
