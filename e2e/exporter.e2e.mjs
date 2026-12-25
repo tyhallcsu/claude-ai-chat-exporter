@@ -2,13 +2,14 @@
 // claude.ai page (server.mjs), clicks through each export flow and checks
 // the downloaded files. Run with `npm run e2e`. Skips, rather than fails,
 // when Playwright or its browser isn't installed (E2E_REQUIRE=1 makes that
-// a failure). Every request outside the local server is blocked.
+// a failure). E2E_CHANNEL=chrome uses an installed Google Chrome instead of
+// Playwright's Chromium. Every request outside the local server is blocked.
 import { test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { startServer } from './server.mjs';
 import { readZip } from './zip.mjs';
-import { ORG, PROJECT, CHAT_A, CHAT_B, CHAT_C, CHAT_GONE } from './fixtures.mjs';
+import { ORG, PROJECT, CHAT_A, CHAT_B, CHAT_C, CHAT_GONE, CHAT_XSS, SHARE, CHAT_DOM, domTurns } from './fixtures.mjs';
 
 const BUTTON = '#tyhallcsu-claude-exporter-button';
 const PANEL = '#tyhallcsu-claude-exporter-panel';
@@ -21,7 +22,7 @@ let browser = null;
 let skip = false;
 try {
   const { chromium } = await import('playwright');
-  browser = await chromium.launch();
+  browser = await chromium.launch(process.env.E2E_CHANNEL ? { channel: process.env.E2E_CHANNEL } : {});
 } catch (e) {
   if (process.env.E2E_REQUIRE === '1') throw e;
   skip = `Playwright/Chromium not available (npm install && npx playwright install chromium): ${String(e?.message ?? e).split('\n')[0]}`;
@@ -42,6 +43,7 @@ after(async () => {
 beforeEach(async () => {
   if (skip) return;
   server.requests.length = 0;
+  server.files.clear();
   blocked = [];
   pageErrors = [];
   context = await browser.newContext({ acceptDownloads: true });
@@ -244,4 +246,99 @@ test('chat picker batch export (#25) as one ZIP (#24)', { skip }, async () => {
   assert.equal(manifest.archive, 'zip');
   assert.deepEqual(manifest.chats.map((c) => [c.uuid, c.status]), [[CHAT_B, 'ok'], [CHAT_C, 'ok']]);
   assert.equal(apiGets(`/chat_conversations/${CHAT_A}`).length, 0, 'unpicked chat not fetched');
+});
+
+const FAB = `${BUTTON} .tce-fab:not(.tce-gear)`;
+
+test('HTML export: message markup is shown as text, never run or fetched', { skip }, async () => {
+  await open(`/chat/${CHAT_XSS}`);
+  await page.locator(`${BUTTON} .tce-gear`).click();
+  await page.locator(PANEL).getByRole('radio', { name: 'HTML' }).click();
+  await page.keyboard.press('Escape');
+  await page.locator(PANEL).waitFor({ state: 'detached' });
+
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator(FAB).click()]);
+  assert.match(download.suggestedFilename(), /\.html$/);
+  const html = (await readDownload(download)).toString('utf8');
+  assert.doesNotMatch(html, /<script|<img|<iframe|href="javascript:/i);
+
+  // Open the file from the local origin, so anything it tried to load or
+  // run would show up as a request, a dialog or a console message.
+  server.files.set('/e2e/export.html', { body: html, type: 'text/html' });
+  const seen = [];
+  const viewer = await context.newPage();
+  viewer.on('dialog', (d) => { seen.push(`dialog ${d.message()}`); void d.dismiss(); });
+  viewer.on('console', (m) => seen.push(`console ${m.type()} ${m.text()}`));
+  viewer.on('pageerror', (e) => seen.push(`pageerror ${e.message}`));
+  const start = server.requests.length;
+  await viewer.goto(server.base + '/e2e/export.html');
+  await viewer.waitForLoadState('networkidle');
+  await viewer.waitForTimeout(300);
+
+  assert.deepEqual(seen, []);
+  const loaded = server.requests.slice(start).map((r) => r.path).filter((p) => p !== '/favicon.ico');
+  assert.deepEqual(loaded, ['/e2e/export.html'], 'the export loads nothing else');
+  assert.equal(await viewer.locator('script, img, iframe, a[href^="javascript:"]').count(), 0);
+  const body = await viewer.locator('body').innerText();
+  assert.match(body, /<script>alert\("e2e-script"\)<\/script>/);
+  assert.match(body, /<img src="\/e2e\/xss\.png" onerror=/);
+  assert.match(body, /<iframe src="\/e2e\/xss-frame"><\/iframe>/);
+  assert.match(await viewer.title(), /E2E <b>markup<\/b> chat/);
+  await viewer.close();
+});
+
+test('keyboard shortcut: Alt+Shift+E, and Option+Shift+E as macOS reports it', { skip }, async () => {
+  await open(`/chat/${CHAT_B}`);
+  let [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Alt+Shift+E')]);
+  assert.match(download.suggestedFilename(), /^E2E_beta_chat_.*\.md$/);
+  assert.match((await readDownload(download)).toString('utf8'), /Beta question[\s\S]*Beta answer/);
+
+  // macOS Option+Shift+E types an acute accent: key '´', code 'KeyE'.
+  // A real (trusted) key event through CDP; modifiers: Alt 1 | Shift 8.
+  await open(`/chat/${CHAT_B}`);
+  const cdp = await context.newCDPSession(page);
+  const key = { modifiers: 1 | 8, key: '´', code: 'KeyE', windowsVirtualKeyCode: 69 };
+  [download] = await Promise.all([
+    page.waitForEvent('download'),
+    (async () => {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    })(),
+  ]);
+  assert.match(download.suggestedFilename(), /^E2E_beta_chat_.*\.md$/);
+  await cdp.detach();
+});
+
+test('shared chat (/share/<id>): exports the snapshot\'s 5 messages', { skip }, async () => {
+  await open(`/share/${SHARE}`);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator(FAB).click()]);
+  assert.match(download.suggestedFilename(), /^E2E_shared_chat_.*\.md$/);
+  const md = (await readDownload(download)).toString('utf8');
+  const order = [1, 2, 3, 4, 5].map((n) => md.indexOf(`Shared message ${n}`));
+  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `in order: ${order}`);
+  assert.equal(md.match(/Shared message \d/g).length, 5);
+  assert.equal(apiGets(`/chat_snapshots/${SHARE}`).length, 1);
+  assert.equal(apiGets('/chat_conversations/').length, 0, 'a share is not fetched as an owned chat');
+});
+
+test('copy-button fallback: REST and RPC 404, turns read via the copy buttons, clipboard restored', { skip }, async () => {
+  await open(`/chat/${CHAT_DOM}`);
+  await page.evaluate(() => { window.__e2eWrite = navigator.clipboard.writeText; });
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 20_000 }),
+    page.locator(FAB).click(),
+  ]);
+  const md = (await readDownload(download)).toString('utf8');
+  const order = domTurns.map((t) => md.indexOf(t.text));
+  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `in order: ${order}`);
+  assert.doesNotMatch(md, /could not be copied|messages? (were )?missed/i);
+  assert.equal(apiGets(`/chat_conversations/${CHAT_DOM}`).length, 1);
+  assert.ok(server.requests.some((r) => r.method === 'POST' && r.path.startsWith('/claudeai-rpc/')), 'RPC route tried');
+
+  const restored = await page.evaluate(() => ({
+    same: navigator.clipboard.writeText === window.__e2eWrite,
+    own: Object.hasOwn(navigator.clipboard, 'writeText'),
+    proto: navigator.clipboard.writeText === Clipboard.prototype.writeText,
+  }));
+  assert.deepEqual(restored, { same: true, own: false, proto: true });
 });
