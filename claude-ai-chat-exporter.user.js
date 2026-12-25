@@ -3187,11 +3187,16 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           text.textContent = `Exporting chat ${i + 1} of ${total}${failed ? ` (${failed} failed)` : ''}...`;
         }
         const data = await fetchProjectChat(chat.id);
+        // A REST failure that still gave messages was read over RPC, so the
+        // file is labelled like a single export of that chat.
+        const extraction = extractionMeta(data, STATE.chatApiStatus ? RPC_SOURCE : null);
         const rawThread = buildActiveThread(data);
         if (!rawThread.length) throw new Error('No messages were captured.');
         const rawTitle = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
           ? data.name.trim() : (chat.name || 'Claude conversation');
-        const { thread, meta } = prepareExport(rawThread, { title: rawTitle, url: `https://claude.ai/chat/${chat.id}` }, rules);
+        const { thread, meta } = prepareExport(rawThread, {
+          title: rawTitle, url: `https://claude.ai/chat/${chat.id}`, ...extraction,
+        }, rules);
         const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
         const base = redactedFileBase(rawTitle, chat.id, rules);
@@ -3211,11 +3216,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
             zip.full = true;
             ctl.cancelled = true;
           }
-          return { filename, messages: thread.length, attachments: atts.manifest };
+          return { filename, messages: thread.length, attachments: atts.manifest, ...extraction };
         }
         const filename = names(`${base}_${stamp}.${ext}`);
         downloadFile(content, filename, mime);
-        return { filename, messages: thread.length };
+        return { filename, messages: thread.length, ...extraction };
       }, {
         ctl,
         onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
@@ -3249,6 +3254,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           return {
             uuid: chat.id, name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
             ...(r.value.attachments ? { attachments: r.value.attachments } : {}),
+            ...(r.value.extraction ? { extraction: r.value.extraction } : {}),
           };
         }),
       };
