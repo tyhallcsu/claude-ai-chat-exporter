@@ -2804,7 +2804,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       // startProjectExport reads the flag off the chat list for the manifest.
       if (gap) Object.assign(picks, { incomplete: true, incompleteReason: gap });
       close(true);
-      void startProjectExport(fmtSelect.value || prefs.format, { chats: picks, projectId, label });
+      void startProjectExport(fmtSelect.value || prefs.format,
+        { chats: picks, projectId, label, all: picks.length === chats.length });
     });
     cancelBtn.addEventListener('click', () => close(true));
 
@@ -3139,8 +3140,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   // (#25): sequential, rate-limited GETs, one file per chat plus a JSON
   // manifest, a Cancel button, and per-chat errors that don't stop the batch.
   // Always downloads; the clipboard option doesn't apply to many files.
-  // picked: { chats, projectId, label } from the batch dialog (#25); without
-  // it the open project's chats are listed and all of them exported.
+  // picked: { chats, projectId, label, all } from the batch dialog (#25);
+  // all: every listed chat was picked. Without it the open project's chats
+  // are listed and all of them exported.
   // zipBudget, zipEntryLimit: archive byte and file limits (tests pass small ones).
   async function startProjectExport(formatOverride, picked = null,
     { zipBudget = ZIP_MAX_BYTES, zipEntryLimit = ZIP_MAX_ENTRIES } = {}) {
@@ -3175,6 +3177,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         if (!chats.length) throw new Error('This project has no chats to export.');
       }
       const listGap = chats.incomplete ? chats.incompleteReason : null;
+      // A gap in the list only matters to the status when the batch meant
+      // the whole list; chats the user picked are all there. The manifest
+      // always records it.
+      const listWarn = picked && !picked.all ? null : listGap;
       if (!chats.length) throw new Error('No chats selected.');
       const stamp = datestamp();
       const total = chats.length;
@@ -3273,9 +3279,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
       const summary = `Exported ${exported} of ${total} chats` +
         (failed ? `, ${failed} failed` : '') + (full ? `; the archive ${zip.full === ZIP_FILES_REASON ? 'file' : 'size'} limit was reached` : '') + (cancelled && !stopped ? ', cancelled' : '') +
-        (listGap ? `; the chat list is incomplete (${listGap})` : '') +
+        (listWarn ? `; the chat list is incomplete (${listWarn})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
-      setStatusState(statusDiv, failed || cancelled || full || listGap ? 'error' : 'success');
+      setStatusState(statusDiv, failed || cancelled || full || listWarn ? 'error' : 'success');
       text.textContent = summary;
       notify(summary);
       void refreshUsage();

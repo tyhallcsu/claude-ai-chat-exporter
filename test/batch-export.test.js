@@ -337,7 +337,7 @@ test('cut70 picked chats from an incomplete list that all export end in success'
   await settle(e);
   const s = statusEl(e);
   assert.equal(s.getAttribute('data-state'), 'success');
-  assert.equal(s.getAttribute('role'), null);
+  assert.equal(s.getAttribute('role'), 'status');
   assert.match(s.children[0].textContent, /^Exported 2 of 2 chats\. See the manifest file\.$/);
   const manifest = JSON.parse(e.blobs.at(-1).parts.join(''));
   assert.equal(manifest.incomplete, true);
