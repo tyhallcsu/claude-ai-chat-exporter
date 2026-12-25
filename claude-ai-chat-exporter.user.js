@@ -3060,18 +3060,20 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         const base = redactedFileBase(rawTitle, chat.id, rules);
         if (zip) {
           const bytes = new TextEncoder().encode(content);
-          // A full archive stops the batch: later chats would only be fetched
-          // to be thrown away, so they stay unfetched and are listed skipped.
-          if (bytes.length > zip.budget.left) {
-            zip.full = true;
-            ctl.cancelled = true;
-            return { skipped: ZIP_FULL_REASON };
-          }
+          // A chat too big for what is left is skipped alone; smaller later
+          // chats may still fit.
+          if (bytes.length > zip.budget.left) return { skipped: ZIP_FULL_REASON };
           zip.budget.left -= bytes.length;
           const filename = zip.unique(`${base}.${ext}`);
           zip.entries.push({ name: filename, data: bytes });
           const atts = collectAttachments(thread, { dir: `${base}_attachments`, unique: zip.unique, budget: zip.budget });
           zip.entries.push(...atts.files);
+          // A full archive stops the batch: later chats would only be fetched
+          // to be thrown away, so they stay unfetched and are listed skipped.
+          if (zip.budget.left <= 0) {
+            zip.full = true;
+            ctl.cancelled = true;
+          }
           return { filename, messages: thread.length, attachments: atts.manifest };
         }
         const filename = names(`${base}_${stamp}.${ext}`);
@@ -3082,7 +3084,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
       });
 
-      const full = !!zip?.full;
+      // stopped: the archive filled up and ended the batch; full: at least
+      // one chat was left out for size.
+      const stopped = !!zip?.full;
+      const full = stopped || results.some((r) => r.ok && r.value.skipped);
       const exported = results.filter((r) => r.ok && !r.value.skipped).length;
       manifest = {
         exporter: 'claude-ai-chat-exporter',
@@ -3094,14 +3099,14 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         total,
         exported,
         failed,
-        cancelled: cancelled && !full,
+        cancelled: cancelled && !stopped,
         ...(full ? { archive_full: true } : {}),
         ...(listGap ? { incomplete: true, incomplete_reason: listGap } : {}),
         ...(rules.patterns.length ? { redaction: rules.labels } : {}),
         chats: chats.map((chat, i) => {
           const r = results[i];
           const name = redactName(chat.name);
-          if (!r) return { uuid: chat.id, name, status: 'skipped', ...(full ? { reason: ZIP_FULL_REASON } : {}) };
+          if (!r) return { uuid: chat.id, name, status: 'skipped', ...(stopped ? { reason: ZIP_FULL_REASON } : {}) };
           if (r.ok && r.value.skipped) return { uuid: chat.id, name, status: 'skipped', reason: r.value.skipped };
           if (!r.ok) return { uuid: chat.id, name, status: 'failed', error: r.error };
           return {
@@ -3120,7 +3125,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       }
 
       const summary = `Exported ${exported} of ${total} chats` +
-        (failed ? `, ${failed} failed` : '') + (full ? '; the archive size limit was reached' : cancelled ? ', cancelled' : '') +
+        (failed ? `, ${failed} failed` : '') + (full ? '; the archive size limit was reached' : '') + (cancelled && !stopped ? ', cancelled' : '') +
         (listGap ? `; the chat list is incomplete (${listGap})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
       setStatusState(statusDiv, failed || cancelled || full || listGap ? 'error' : 'success');
