@@ -332,3 +332,52 @@ test('exlist: a body that is not JSON (SyntaxError) is still 200 non-JSON and no
   assert.equal(seen['chat-1'], 1);
   assert.equal(manifest.chats[0].error, 'API returned 200 non-JSON');
 });
+
+// ---------- cut70 item 1: a failed second read never looks empty or complete ----------
+
+test('exlist: an empty plain list plus a conversations_v2 server error is an error naming it', async () => {
+  for (const [plain, v2, named] of [
+    [[], () => 500, 'conversations_v2 500'],
+    [{ data: [] }, () => 503, 'conversations_v2 503'],
+  ]) {
+    const { fn } = plainFetch(plain, v2);
+    await assert.rejects(load({ fetch: fn }).api.listProjectChats('org-1', 'p-1'),
+      (e) => e.message.includes(named) && !/no chats/i.test(e.message));
+  }
+  // A network error or a non-JSON answer from v2 is no proof of an empty project either.
+  const net = async (url) => {
+    if (url.endsWith('/conversations')) return jsonRes(200, []);
+    throw new TypeError('Failed to fetch');
+  };
+  await assert.rejects(load({ fetch: net }).api.listProjectChats('org-1', 'p-1'), /conversations_v2 network error/);
+});
+
+test('exlist: an empty plain list plus a conversations_v2 404 is still "no chats"', async () => {
+  for (const plain of [[], { data: [] }]) {
+    const { fn } = plainFetch(plain, () => 404);
+    const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+    assert.equal(chats.length, 0);
+    assert.equal('incomplete' in chats, false);
+  }
+});
+
+test('exlist: a full wrapped plain page plus a conversations_v2 failure is marked incomplete', async () => {
+  for (const [status, why] of [[500, 'conversations_v2 500'], [404, 'conversations_v2 404']]) {
+    const { fn } = plainFetch({ data: page(0, 50) }, () => status);
+    const chats = await load({ fetch: fn }).api.listProjectChats('org-1', 'p-1');
+    assert.equal(chats.length, 50);
+    assert.equal(chats.incomplete, true);
+    assert.equal(chats.incompleteReason, `conversations returned a full page; ${why}`);
+  }
+});
+
+test('exlist: project export of an empty plain list plus a v2 500 shows the v2 failure', async () => {
+  const { fn } = plainFetch([], () => 500);
+  const env = load({ fetch: fn, pathname: `/project/${PROJECT}`, fakeClock: true });
+  const manifest = await env.api.startProjectExport();
+  assert.equal(manifest, null);
+  const s = statusEl(env);
+  assert.equal(s.getAttribute('data-state'), 'error');
+  assert.match(s.children[0].textContent, /conversations_v2 500/);
+  assert.doesNotMatch(s.children[0].textContent, /no chats/);
+});
