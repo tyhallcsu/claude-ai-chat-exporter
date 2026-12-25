@@ -3225,8 +3225,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           zip.budget.left = budget.left;
           zip.smallest = Math.min(zip.smallest, bytes.length);
           zip.entries.push({ name: filename, data: bytes }, ...atts.files);
-          if (zip.entries.length + 1 >= zipEntryLimit) fillZip(ZIP_FILES_REASON);
-          else if (zip.budget.left < Math.min(ZIP_NEARLY_FULL, zip.smallest)) fillZip(ZIP_FULL_REASON);
+          // Only a chat left out makes the archive full: after the last chat
+          // there is nothing left to stop.
+          const more = i + 1 < total;
+          if (more && zip.entries.length + 1 >= zipEntryLimit) fillZip(ZIP_FILES_REASON);
+          else if (more && zip.budget.left < Math.min(ZIP_NEARLY_FULL, zip.smallest)) fillZip(ZIP_FULL_REASON);
           return { filename, messages: thread.length, attachments: atts.manifest };
         }
         const filename = names(`${base}_${stamp}.${ext}`);

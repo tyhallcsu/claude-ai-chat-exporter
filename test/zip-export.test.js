@@ -456,3 +456,31 @@ test('review a project ZIP whose last chat takes the last file slot ends in succ
   assert.equal(statusEl(env).getAttribute('data-state'), 'success');
   assert.doesNotMatch(statusEl(env).children[0].textContent, /limit was reached/);
 });
+
+test('review a picked-chats ZIP whose last chat fills the archive ends in success', async () => {
+  const list = fixture('project-conversations.json');
+  const picked = { chats: list.data.slice(0, 3).map((c) => ({ id: c.uuid, name: c.name })), label: 'Picked' };
+  const probe = sizedEnv([0, 0, 0]);
+  await probe.api.startProjectExport(null, picked);
+  const used = parseZip(blobBytes(probe.blobs[0])).filter((e) => e.name !== 'manifest.json')
+    .reduce((n, e) => n + e.data.length, 0);
+  for (const opts of [{ zipBudget: used + 10 }, { zipEntryLimit: 7 }]) {
+    const env = sizedEnv([0, 0, 0]);
+    const manifest = await env.api.startProjectExport(null, picked, opts);
+    assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', 'ok']);
+    assert.equal('archive_full' in manifest, false, 'nothing was left out');
+    assert.equal(statusEl(env).getAttribute('data-state'), 'success');
+  }
+});
+
+test('review a ZIP that left out an oversized chat is still full when the last chat fits', async () => {
+  const probe = sizedEnv([0, 0, 0]);
+  await probe.api.startProjectExport();
+  const used = parseZip(blobBytes(probe.blobs[0])).filter((e) => e.name !== 'manifest.json')
+    .reduce((n, e) => n + e.data.length, 0);
+  const env = sizedEnv([used * 4, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: used + 10 });
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['skipped', 'ok', 'ok']);
+  assert.equal(manifest.archive_full, true);
+  assert.equal(statusEl(env).getAttribute('data-state'), 'error');
+});
