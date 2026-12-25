@@ -2122,8 +2122,9 @@ ${rows}
   }
 
   function createStatus() {
-    // A new status replaces an error the user hasn't dismissed yet.
-    for (let old; (old = document.getElementById(IDS.status)) && old.getAttribute('data-state') === 'error';) old.remove();
+    // A new status replaces a finished one (an error not dismissed yet, or a
+    // success still fading out), so two never stack at the same spot.
+    for (let old; (old = document.getElementById(IDS.status)) && old.getAttribute('data-state') != null;) old.remove();
     const status = document.createElement('div');
     status.id = IDS.status;
     status.setAttribute('role', 'status');
@@ -3258,8 +3259,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     window.addEventListener('keydown', (e) => {
       // e.code too: on macOS Option+Shift+E types '´', so e.key isn't 'E'.
       // But not when the key types another letter (Polish layouts: 'Ę').
+      // And not in a text field, where that '´' is text being typed.
       const typesLetter = /^\p{L}$/u.test(e.key ?? '');
-      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e' || (e.code === 'KeyE' && !typesLetter))) {
+      const t = e.target;
+      const editable = !!t && (t.isContentEditable === true || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA');
+      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e' || (e.code === 'KeyE' && !typesLetter && !editable))) {
         e.preventDefault();
         void startExport();
       }
