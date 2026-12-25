@@ -7,9 +7,6 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ## [Unreleased]
 
 ### Added
-- `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
-- Browser end-to-end tests for HTML export, the keyboard shortcut (including the key event macOS sends for Option+Shift+E), shared chats and the copy-button fallback. `E2E_CHANNEL=chrome` runs the suite in an installed Google Chrome. Userscript unchanged.
-- Browser end-to-end tests for failure paths: an error toast that stays until closed, Cancel during a project export, a 429 then 200 in a batch export, and focus returning to ⚙ after Escape. Userscript unchanged.
 - Markdown and HTML exports list the sources cited in a message's text under it as **Sources** (links only for `http`/`https` URLs), and a tool-result item keeps its title and URL. The live citation shape is unconfirmed.
 
 ### Changed
@@ -21,7 +18,7 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 ### Fixed
 - Phone redaction no longer eats decimals (`3.1415926535`) and unix timestamps (`1735084800`): a bare digit run after a decimal point is left alone, and a bare 10-digit run is redacted only when its area code starts with 2-9. Numbers with separators, 11-digit numbers with a leading `1`, and every number in a comma-separated list are redacted as before.
 - File names cut at 120 characters no longer end in half an emoji (a lone surrogate that showed up as a broken character in ZIP entry and download names).
-- A ZIP with more than 65535 files now fails with a clear error instead of writing a wrapped file count.
+- A ZIP can no longer hold more than 65535 files, which used to write a wrapped file count. A project or batch ZIP stops at the limit like a full archive: the ZIP and manifest still download, and the chats left out are listed as `skipped` with "Archive file limit reached." A single-chat ZIP over the limit fails with a clear error.
 - Base64 images and files inside tool results are no longer dumped into Markdown and HTML: they render as `[image]` or `[<type> data omitted]`. JSON still keeps the raw data.
 - HTML rendering no longer slows down quadratically on messages with many unclosed code fences: fences are tokenized line by line in one pass (20,000 unclosed openers now render in milliseconds). Output for every other input is unchanged.
 - Tool names with backticks and attachment names with `*`, `_`, backticks, brackets or `~` no longer break the Markdown: tool names get a longer code span and attachment names have Markdown punctuation escaped.
@@ -29,17 +26,16 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - The Alt+Shift+E shortcut also matches the physical E key (`e.code === 'KeyE'`), so Option+Shift+E works on macOS, where that key types `´`.
 - The export preview waits for a pause in typing (250 ms) before re-rendering custom redaction patterns, and shows at most the first 200,000 characters of a large export with a note; the size, Download and Copy still use the whole export.
 - Only one of the options panel, Select, Batch and Preview dialogs is open at a time, so one Escape closes the open one. Closing a dialog returns focus to the control that opened it (or the ⚙ button when that control is gone), and the ⚙ button reports `aria-expanded`.
-- Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 - Project export says when its chat list is incomplete. A failed later page of `conversations_v2`, or the 40-page (2000-chat) cap, used to export what was read as if it were the whole project. The manifest now has `"incomplete": true` and an `incomplete_reason`, and the status ends in the error state with the reason.
 - Batch and project exports back off when the RPC route is throttled: a REST 404 followed by an RPC 429 now counts as a 429, so the existing retry limits apply.
 - Chats with branches and no current leaf pick the same branch every time when timestamps are missing or invalid: the latest valid `created_at` wins, then the highest message index.
 - The DOM fallback now puts back the page's exact `navigator.clipboard.writeText` after an export, including when it throws. Before, it left a bound copy as an own property over `Clipboard.prototype.writeText`; now it restores the original own descriptor, or deletes the own property when there wasn't one.
 - The DOM fallback no longer drops a message whose copy times out. It stays in the thread as `*[message N could not be copied]*`, the status toast ends with "(N messages could not be copied)", Markdown gets a `Missed:` header line, and JSON gets `missed_messages` plus `"missed": true` on the message. The export still fails when every copy times out.
 - A chat API response that is 200 but not JSON (for example a bot-check page) is now reported as `200 non-JSON` in the fallback status, the no-copy-buttons error and batch errors, instead of plain "API unavailable".
-- Project export no longer trusts an empty or partly paged answer from the first list endpoint: it goes on to `conversations_v2` and merges the results, or marks the list incomplete when that is unavailable.
-- The batch picker shows "List incomplete: <reason>" when some chats could not be listed, and the batch manifest carries `incomplete` and `incomplete_reason`. A list endpoint that keeps returning the same page stops after 2 requests instead of 40.
+- Project export no longer trusts an empty or partly paged answer from the first list endpoint: it goes on to `conversations_v2` and merges the results. When `conversations_v2` fails, a full page from the first endpoint is kept and the list is marked incomplete with the reason; an empty answer is reported as an error naming the failure (for example `conversations_v2 500`), and is "no chats" only when `conversations_v2` answers 404.
+- The batch picker shows "List incomplete: <reason>" when some chats could not be listed, and the batch manifest carries `incomplete` and `incomplete_reason`. A batch of some of the listed chats that all export still ends in success; picking every listed chat ends in the error state with the reason, like a project export. A list endpoint that keeps returning the same page stops after 2 requests instead of 40.
 - Project and batch exports retry a chat twice after a 5xx answer or a network failure. A network failure is reported as `API network error` instead of "No messages returned".
-- ZIP exports use less memory: the archive is no longer copied into one large buffer. A chat too big for the space left is listed in the manifest as `skipped` and smaller later chats are still tried; once the archive is full, the remaining chats are not fetched. The manifest has `"archive_full": true` in both cases.
+- ZIP exports use less memory: the archive is no longer copied into one large buffer. A chat too big for the space left is listed in the manifest as `skipped` and smaller later chats are still tried; once the space left is under 64 KB or under the smallest chat added so far, the remaining chats are not fetched and are listed as `skipped`. The manifest has `"archive_full": true` in both cases.
 - The DOM fallback keeps a placeholder for a message that has no copy button when a later message has one, and counts it as missed. Before, it was dropped without a note.
 - Content types the exporter doesn't know render as `[unsupported content: <type>]` in Markdown and HTML instead of disappearing. JSON still keeps the raw block.
 - A timestamp that can't be parsed no longer shows as "Invalid Date".
@@ -48,6 +44,12 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 - In project and batch exports, a chat whose connection drops mid-download is retried and reported as `API network error`, not `200 non-JSON`.
 - Pressing Cancel during a rate-limit backoff in a project or batch export no longer fetches that chat again once the wait ends; it is listed as `skipped`, not `failed`.
 - HTML exports carry a Content-Security-Policy that blocks scripts and remote loads, and their header says how many messages could not be copied.
+
+### Development
+- `npm run release:dryrun` (`scripts/release-dryrun.mjs`) and [docs/release-checklist.md](docs/release-checklist.md): a no-network, no-write dry run of a release candidate (header, version vs CHANGELOG, header permission diff vs the last release, greasyfork.md coverage, size delta, `npm test`), and the manual release steps with the ones that need Tyler's OK. Userscript unchanged.
+- Browser end-to-end tests for HTML export, the keyboard shortcut (including the key event macOS sends for Option+Shift+E), shared chats and the copy-button fallback. `E2E_CHANNEL=chrome` runs the suite in an installed Google Chrome. Userscript unchanged.
+- Browser end-to-end tests for failure paths: an error toast that stays until closed, Cancel during a project export, a 429 then 200 in a batch export, and focus returning to ⚙ after Escape. Userscript unchanged.
+- Tests no longer depend on the machine's timezone: the test harness pins `TZ=America/Denver`, which the golden Markdown files were written in, so `npm test` passes in UTC (CI), Denver and Tokyo. Userscript output is unchanged.
 
 ## [2026.12.15.1] - 2026-12-15
 
