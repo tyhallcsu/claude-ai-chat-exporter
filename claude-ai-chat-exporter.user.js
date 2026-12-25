@@ -2720,6 +2720,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       clearTimeout(renderTimer);
       renderTimer = setTimeout(render, PREVIEW_DEBOUNCE_MS);
     });
+    // Leaving the box doesn't wait for the pause: no unredacted text lingers.
+    custom.addEventListener('change', () => { if (renderTimer != null) render(); });
     redact.append(custom);
 
     const fields = el('fieldset');
