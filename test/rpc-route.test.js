@@ -333,3 +333,23 @@ test('cut70 item 7: RPC text blocks keep their citations, so sources are listed'
   await env.api.startExport('markdown');
   assert.ok(blobText(env).includes('Totals added.\n\n**Sources**\n\n1. [A](<https://ex.org/a>)'), blobText(env));
 });
+
+// Review of PR #91: every export read through the RPC route is labelled,
+// including a scheduled-task chat exported in a project batch.
+test('review #91: a project export of a chat read through the RPC route is labelled', async () => {
+  const PROJECT = '11111111-2222-4333-8444-555555555555';
+  const env = load({
+    pathname: `/project/${PROJECT}`, fakeClock: true, title: 'Synthetic Project - Claude',
+    fetch: async (url) => {
+      if (url.endsWith('/usage')) return jsonRes(500, {});
+      if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, { data: [{ uuid: CHAT_ID, name: 'Scheduled' }] });
+      if (url.includes('/chat_conversations/')) return jsonRes(404, {});
+      if (url === `${RPC}GetConversationTree`) return jsonRes(200, structuredClone(RPC_BODY));
+      return jsonRes(404, {});
+    },
+  });
+  const manifest = await env.api.startProjectExport('markdown');
+  assert.equal(manifest.exported, 1, JSON.stringify(manifest));
+  const md = env.blobs[0].parts.join('');
+  assert.ok(md.includes(`\n- **Read from:** ${RPC_NOTE}\n`), md);
+});
