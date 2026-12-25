@@ -40,8 +40,9 @@ function batchEnv({ pathname = '/new', recent = RECENT, v2Status = 200, chatStat
       inits.push(init ?? {});
       if (url.endsWith('/usage')) return jsonRes(500, {});
       if (url.includes('/chat_conversations_v2?')) {
-        if (v2Status !== 200) return jsonRes(v2Status, {});
         const offset = Number(url.match(/offset=(\d+)/)[1]);
+        const code = typeof v2Status === 'function' ? v2Status(offset) : v2Status;
+        if (code !== 200) return jsonRes(code, {});
         return jsonRes(200, { data: recent.slice(offset, offset + 50) });
       }
       if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, project);
@@ -294,4 +295,33 @@ test('#25 + #24 the dialog offers "Download as one ZIP" and the batch lands in o
 test('#25 the dialog ZIP checkbox reflects a saved projectZip preference', async () => {
   const { e, dlg } = await openDialog({ gmStore: { projectZip: true } });
   assert.equal(e.walk(dlg).find((n) => n.className === 'tce-zip').checked, true);
+});
+
+test('cut41 an incomplete list is announced in the dialog and carried into the manifest', async () => {
+  const many = Array.from({ length: 50 }, (_, k) => ({ uuid: uuid(100 + k), name: `Synthetic ${k}` }));
+  const { e, dlg, boxes, btn } = await openDialog({ recent: [...many, ...RECENT], v2Status: (o) => (o ? 500 : 200) });
+  assert.equal(boxes.length, 50);
+  const note = e.walk(dlg).find((n) => n.className === 'tce-note');
+  assert.ok(note, 'notice rendered');
+  assert.equal(note.textContent, 'List incomplete: chat_conversations_v2 500 on page 2');
+  const list = e.walk(dlg).find((n) => n.className === 'tce-list');
+  assert.ok(note.id);
+  assert.equal(list.getAttribute('aria-describedby'), note.id);
+  check(boxes[0]);
+  btn('Export selected').dispatch('click');
+  await settle(e);
+  const manifest = JSON.parse(e.blobs.at(-1).parts.join(''));
+  assert.equal(manifest.incomplete, true);
+  assert.equal(manifest.incomplete_reason, 'chat_conversations_v2 500 on page 2');
+  assert.equal(manifest.total, 1);
+});
+
+test('cut41 a complete list shows no notice and no incomplete flag', async () => {
+  const { e, dlg, boxes, btn } = await openDialog();
+  assert.equal(e.walk(dlg).find((n) => n.className === 'tce-note'), undefined);
+  assert.equal(e.walk(dlg).find((n) => n.className === 'tce-list').getAttribute('aria-describedby'), null);
+  check(boxes[0]);
+  btn('Export selected').dispatch('click');
+  await settle(e);
+  assert.equal('incomplete' in JSON.parse(e.blobs.at(-1).parts.join('')), false);
 });

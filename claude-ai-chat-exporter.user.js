@@ -61,9 +61,11 @@
 
   // chatApiStatus: HTTP status of the last non-ok chat API response, or
   // '200 non-JSON' when an ok response could not be parsed, or null.
+  // chatApiNetworkError: the chat API fetch itself rejected (batch exports
+  // report and retry it).
   // rpcFailures: '<Method> <outcome>' for each RPC method tried this export.
   // rpcMethods: cached promise of the RPC method names to try.
-  const STATE = { isExporting: false, chatApiStatus: null, rpcFailures: [], rpcMethods: null };
+  const STATE = { isExporting: false, chatApiStatus: null, chatApiNetworkError: false, rpcFailures: [], rpcMethods: null };
 
   // Usage-limit cache: rows is null until a fetch succeeds (and after a failure).
   const USAGE = { rows: null, groups: null, orgs: null, fetchedAt: 0, lastAttempt: 0, inflight: null };
@@ -201,6 +203,7 @@
         return null;
       }
     } catch (e) {
+      STATE.chatApiNetworkError = true;
       console.warn('[Claude Exporter] API fetch failed:', e);
       return null;
     }
@@ -616,8 +619,9 @@
       try { return await res.json(); } catch { failures.push(`${label} non-JSON`); return null; }
     };
     // Reads limit/offset pages until a short page or has_more: false. Null
-    // when the first page fails; a later failure, or the page cap, keeps what
-    // was read and sets out.incomplete and out.incompleteReason.
+    // when the first page fails; a later failure, a full page with no new
+    // ids (an endpoint that ignores offset), or the page cap keeps what was
+    // read and sets out.incomplete and out.incompleteReason.
     const paged = async (url, label) => {
       const out = [];
       const partial = (reason) => Object.assign(out, { incomplete: true, incompleteReason: reason });
@@ -625,8 +629,10 @@
         const json = await get(`${url}?limit=${PROJECT_PAGE_SIZE}&offset=${page * PROJECT_PAGE_SIZE}`, label);
         if (!json) return page === 0 ? null : partial(`${failures.at(-1)} on page ${page + 1}`);
         const entries = projectChatEntries(json);
-        out.push(...keep(entries));
+        const added = keep(entries);
+        out.push(...added);
         if (json.has_more === false || entries.length < PROJECT_PAGE_SIZE) return out;
+        if (!added.length) return partial(`page ${page + 1} added no new chats`);
       }
       return partial(`stopped at the ${PROJECT_MAX_PAGES}-page limit (${PROJECT_MAX_PAGES * PROJECT_PAGE_SIZE} chats)`);
     };
@@ -636,17 +642,27 @@
   // Lists a project's chats with GETs only. The endpoint isn't documented:
   // projects/<id>/conversations (a plain array) is tried first, then the
   // paginated conversations_v2 (limit/offset). Both responses are read
-  // tolerantly.
+  // tolerantly. The plain answer is the whole list only when it's a non-empty
+  // bare array, or a wrapped list that says has_more: false or is shorter
+  // than a page; otherwise v2 is read and the plain entries are merged in.
   async function listProjectChats(orgId, projectId) {
     const base = `/api/organizations/${orgId}/projects/${projectId}`;
     const { failures, keep, get, paged } = chatListReader("this project's chats");
 
     const plain = await get(`${base}/conversations`, 'conversations');
-    if (plain) return keep(projectChatEntries(plain));
+    const entries = plain ? projectChatEntries(plain) : [];
+    const more = plain?.has_more === true;
+    const whole = entries.length && !more && (Array.isArray(plain) || plain.has_more === false
+      || entries.length < PROJECT_PAGE_SIZE);
+    if (whole) return keep(entries);
 
     const out = await paged(`${base}/conversations_v2`, 'conversations_v2');
-    if (!out) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
-    return out;
+    if (out) { out.push(...keep(entries)); return out; }
+    if (!plain) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
+    const kept = keep(entries);
+    return more
+      ? Object.assign(kept, { incomplete: true, incompleteReason: `conversations has more pages; ${failures.at(-1)}` })
+      : kept;
   }
 
   // Lists the account's recent chats (#25) with GETs only, through the same
@@ -667,14 +683,18 @@
   // An RPC 429 after a REST 404 throws status 429, so the runner backs off.
   async function fetchProjectChat(conversationId) {
     STATE.chatApiStatus = null;
+    STATE.chatApiNetworkError = false;
     STATE.rpcFailures = [];
     const data = await fetchChatData(conversationId);
     if (data?.chat_messages?.length) return data;
     const status = STATE.chatApiStatus;
     const rpc = STATE.rpcFailures.length ? `; RPC: ${STATE.rpcFailures.join(', ')}` : '';
-    const err = new Error(status ? `API returned ${status}${rpc}` : `No messages returned${rpc}`);
+    const network = !status && STATE.chatApiNetworkError;
+    const err = new Error(network ? `API network error${rpc}`
+      : status ? `API returned ${status}${rpc}` : `No messages returned${rpc}`);
     const throttled = STATE.rpcFailures.some((f) => /^\S+ 429(?: |$)/.test(f));
-    err.status = throttled ? 429 : status;
+    err.status = throttled ? 429 : network ? null : status;
+    if (network) err.network = true;
     throw err;
   }
 
@@ -683,16 +703,21 @@
   const BATCH_DELAY_MS = 1200;   // pause between chats
   const BATCH_RETRIES = 3;       // retries per item after HTTP 429
   const BATCH_BACKOFF_MS = 5000; // first 429 backoff; doubles each retry
+  const BATCH_TRANSIENT_RETRIES = 2; // retries per item after a 5xx or network error
+
+  // A 5xx or a network error is worth a retry; 401/403/404 never are.
+  const isTransient = (e) => e?.network === true || (e?.status >= 500 && e?.status < 600);
 
   // Runs worker(item, i) on each item, one at a time, pausing delayMs between
   // items. A thrown error marks that item failed and the batch continues; an
-  // error with status 429 is retried with exponential backoff. Setting
-  // ctl.cancelled stops the batch before the next item starts.
+  // error with status 429 is retried with exponential backoff, and a 5xx or
+  // network error the same way but fewer times. Setting ctl.cancelled stops
+  // the batch before the next item starts.
   // onProgress(results, total) runs after each item.
   async function runBatch(items, worker, opts = {}) {
     const {
       delayMs = BATCH_DELAY_MS, retries = BATCH_RETRIES, backoffMs = BATCH_BACKOFF_MS,
-      ctl = {}, onProgress,
+      transientRetries = BATCH_TRANSIENT_RETRIES, ctl = {}, onProgress,
     } = opts;
     const results = [];
     for (let i = 0; i < items.length && !ctl.cancelled; i++) {
@@ -703,7 +728,8 @@
         try {
           result = { item: items[i], ok: true, value: await worker(items[i], i) };
         } catch (e) {
-          if (e?.status === 429 && attempt < retries && !ctl.cancelled) {
+          const limit = e?.status === 429 ? retries : isTransient(e) ? transientRetries : 0;
+          if (attempt < limit && !ctl.cancelled) {
             await delay(backoffMs * 2 ** attempt);
             continue;
           }
@@ -2458,6 +2484,7 @@ ${B} .tce-zip-row { display: inline-flex; align-items: center; gap: 6px; margin-
 ${B} .tce-zip-row + .tce-zip-row { margin-left: 0; }
 ${B} .tce-fmt { flex: none; width: auto; padding: 4px 6px; }
 ${B} .tce-fmt option { color: #0f172a; }
+${B} .tce-note { margin: 0; color: #ef4444; font-size: 12px; }
 ${B} :focus-visible { outline: 2px solid var(--tce-focus); outline-offset: 2px; }
 @media (prefers-color-scheme: light) {
   ${B} { --tce-bg: #ffffff; --tce-fg: #0f172a; --tce-muted: #64748b; --tce-border: rgba(15,23,42,.14); --tce-surface: #f1f5f9; --tce-accent: #c15f3c; --tce-focus: #2563eb; }
@@ -2552,8 +2579,12 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     const bar = el('div', { className: 'tce-bar' });
     bar.append(filter, allBtn, noneBtn);
 
+    // A list cut short (a failed page, the page cap) says so above the list.
+    const gap = chats.incomplete ? chats.incompleteReason : null;
+    const note = gap && el('p', { className: 'tce-note', id: `${BATCH_ID}-note`, textContent: `List incomplete: ${gap}` });
     const list = el('div', { className: 'tce-list', id: `${BATCH_ID}-list` },
-      { role: 'group', 'aria-label': projectId ? 'Chats in this project' : 'Recent chats' });
+      { role: 'group', 'aria-label': projectId ? 'Chats in this project' : 'Recent chats',
+        ...(note ? { 'aria-describedby': note.id } : {}) });
     const rows = chats.map((chat, i) => {
       const row = el('label', { className: 'tce-msg' });
       const name = chat.name || 'Untitled';
@@ -2609,6 +2640,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     exportBtn.addEventListener('click', () => {
       if (!selected.size) return;
       const picks = chats.filter((_, i) => selected.has(i));
+      // startProjectExport reads the flag off the chat list for the manifest.
+      if (gap) Object.assign(picks, { incomplete: true, incompleteReason: gap });
       close(true);
       void startProjectExport(fmtSelect.value || prefs.format, { chats: picks, projectId, label });
     });
@@ -2626,7 +2659,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     document.addEventListener('keydown', onKey, true);
     ui.closeBatch = close;
 
-    dlg.append(title, bar, list, count, actions);
+    dlg.append(title, bar, ...(note ? [note] : []), list, count, actions);
     sync();
     document.body.appendChild(dlg);
     filter.focus();
