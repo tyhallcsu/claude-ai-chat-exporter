@@ -1468,7 +1468,10 @@
     for (const p of parts) {
       const type = p?.type;
 
-      if (type === 'text' && p.text) {
+      if (msg.missed && type === 'text') {
+        // The "could not be copied" note is ours, written as Markdown emphasis.
+        out.push(`<p class="placeholder">${escapeHtml(String(p.text ?? '').replace(/^\*|\*$/g, ''))}</p>`);
+      } else if (type === 'text' && p.text) {
         out.push(markdownToHtml(p.text.trim()));
       } else if (type === 'thinking' && prefs.includeThinking) {
         const t = (p.thinking ?? p.text ?? '').trim();
