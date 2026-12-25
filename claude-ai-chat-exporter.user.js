@@ -2076,7 +2076,7 @@ ${rows}
 #tyhallcsu-claude-exporter-usage, #tyhallcsu-claude-exporter-select {
   --tce-bg: #0f172a; --tce-fg: #e2e8f0; --tce-muted: #94a3b8; --tce-border: rgba(148,163,184,.22);
   --tce-surface: #1e293b; --tce-accent: #d97757; --tce-accent-fg: #fff; --tce-focus: #60a5fa;
-  --tce-ok: #15803d; --tce-err: #b91c1c; --tce-info: #1d4ed8;
+  --tce-ok: #15803d; --tce-err: #b91c1c; --tce-warn: #b45309; --tce-info: #1d4ed8;
   --tce-use-ok: #3b82f6; --tce-use-warn: #d97706; --tce-use-danger: #dc2626;
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; box-sizing: border-box;
 }
@@ -2206,6 +2206,7 @@ ${rows}
 }
 #tyhallcsu-claude-exporter-status[data-state="success"] { background: var(--tce-ok); }
 #tyhallcsu-claude-exporter-status[data-state="error"] { background: var(--tce-err); }
+#tyhallcsu-claude-exporter-status[data-state="warning"] { background: var(--tce-warn); }
 #tyhallcsu-claude-exporter-status .tce-dismiss { padding: 0 7px; font-size: 14px; line-height: 1.3; }
 #tyhallcsu-claude-exporter-status .tce-cancel { margin-left: 10px; padding: 2px 8px; font: inherit; color: inherit; background: rgba(255,255,255,.18); border: 1px solid rgba(255,255,255,.6); border-radius: 6px; cursor: pointer; }
 #tyhallcsu-claude-exporter-panel .tce-project { width: 100%; margin: 2px 0 6px; padding: 6px 8px; font: inherit; font-size: 12px; color: inherit; background: var(--tce-surface); border: 1px solid var(--tce-border); border-radius: 6px; cursor: pointer; }
@@ -2272,12 +2273,14 @@ ${rows}
     }
   }
 
-  // Success and progress messages go away after ms. Errors stay until the
-  // close button is pressed, so the detail can be read.
+  // Success and progress messages go away after ms. Errors, and warnings
+  // about lost or uncopied content, stay until the close button is pressed,
+  // so the detail can be read.
   function settleStatus(status, ms) {
-    if (status.getAttribute('data-state') !== 'error') { setTimeout(() => status.remove(), ms); return; }
+    const state = status.getAttribute('data-state');
+    if (state !== 'error' && state !== 'warning') { setTimeout(() => status.remove(), ms); return; }
     const dismiss = el('button', { type: 'button', className: 'tce-cancel tce-dismiss', textContent: '×', title: 'Dismiss' },
-      { 'aria-label': 'Dismiss error message' });
+      { 'aria-label': `Dismiss ${state} message` });
     dismiss.addEventListener('click', () => status.remove());
     status.append(dismiss);
   }
@@ -3371,24 +3374,26 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
       const warn = (missed ? ` (${missedText(missed)})` : '') +
         (fallback ? ` (${FALLBACK_SOURCE}: ${FALLBACK_LOST})` : '');
+      // A warning stays on screen like an error; a clean export fades out.
+      const done = warn ? 'warning' : 'success';
 
       if (copy) {
         const copied = await Promise.resolve(copyToClipboard(content));
         if (!copied) throw new Error('Clipboard write failed');
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Copied ${format} to clipboard (${count} messages)${warn}`;
-        notify(`Copied ${format} to clipboard`);
+        notify(`Copied ${format} to clipboard${warn}`);
       } else if (archive) {
         const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
         downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Done. Downloaded ${zipName}${warn}`;
-        notify(`Downloaded ${zipName}`);
+        notify(`Downloaded ${zipName}${warn}`);
       } else {
         downloadFile(content, filename, mime);
-        setStatusState(statusDiv, 'success');
+        setStatusState(statusDiv, done);
         statusDiv.textContent = `Done. Downloaded ${filename}${warn}`;
-        notify(`Downloaded ${filename}`);
+        notify(`Downloaded ${filename}${warn}`);
       }
       void refreshUsage();
     } catch (error) {
