@@ -1,9 +1,11 @@
-# Handoff — claude-ai-chat-exporter (updated 2026-12-15)
+# Handoff — claude-ai-chat-exporter (updated 2026-12-24)
 
 Machine-readable state: [`progress.json`](progress.json). History: [`CHANGELOG.md`](CHANGELOG.md), [Releases](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases).
 Worker findings, the Node harness and its fixture: [`docs/notes/`](docs/notes/).
 
 ## Resume point
+**Unreleased on `main` (2026-12-24):** fixes from the [2026-12-24 audit](docs/audits/2026-12-24-next-work.md): #72 (project list and retry), #73 (DOM fallback keeps messages it could not copy), #74 (phone redaction, file names, ZIP limit), #77 (readable HTML export, panel accessibility). See `CHANGELOG.md` "Unreleased". They reach Greasy Fork only with a `@version` bump on `main`, which needs the maintainer's OK. Option+Shift+E on macOS still needs a check in a live browser.
+
 Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.15.1** (ZIP export #24, chat picker #25, preview + redaction #22, international phone redaction; PRs #53 #55 #56 #58 #59 #60), released 2026-12-15; Greasy Fork auto-syncs from raw `main` (it synced 2026.12.10.1 on its own after several hours).
 
 - Repo path: `~/Documents/GitHub/claude-ai-chat-exporter` (a normal clone, not a worktree). Remote `tyhallcsu/claude-ai-chat-exporter` (public).
@@ -27,7 +29,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 | Docs/roadmap README (parallel Codex session) | #18–#21 closed as duplicates | #27 | — |
 
 ## Tests and reviews
-- `npm test`: 207 tests, all pass, 0 todo (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
+- `npm test`: 282 tests, all pass, 0 todo; the browser e2e runs in CI (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
 - `node docs/notes/node-harness.js`, run from the repo root: shared export (5 msgs), 403 error, and the `/chat` route all pass.
 - Live in-page run on claude.ai, v2026.09.29.3, loaded with a GM API shim:
   - **Shared chat:** Markdown, HTML and JSON all have 5 messages in order; the HTML has no `<script>`.
@@ -50,7 +52,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 - Not yet verified live on claude.ai after the change; the release/tag is created after merge.
 
 ## Partially completed / pending
-- **#6: GitHub Support purge.** The old commits from PR #3 (`d4968aa`, `fe9b201`, `67f8265`, `dfdc73a`) and the pre-rewrite squash `5472c17` still return HTTP 200. The request draft is private, in the maintainer's local gitignored `.opx/github-support-request.md`; nothing sensitive is in the repo.
+- **#6: GitHub Support purge.** Waiting on the maintainer's private request to GitHub Support.
 - **Tampermonkey-installed end-to-end test:** not run, because the Chrome extension wasn't connected. The in-page run above covers the same code.
 - **The live no-access error on a share link:** covered by unit tests only.
 
