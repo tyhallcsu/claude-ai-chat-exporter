@@ -234,3 +234,73 @@ test('html: a message that could not be copied renders as a placeholder, not raw
   assert.ok(html.includes('<p class="placeholder">[message 2 could not be copied]</p>'));
   assert.ok(!html.includes('*['));
 });
+
+// ---------- audit 2026-12-24 (cut40) item 6: HTML content policy and missed count ----------
+
+const CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">';
+
+test('cut40 item 6: exported HTML carries a CSP before <title>', () => {
+  const { api } = load();
+  const page = html(api, [{ type: 'text', text: 'hi' }]);
+  assert.ok(page.includes(CSP), page.slice(0, 300));
+  assert.ok(page.indexOf(CSP) < page.indexOf('<title>'));
+  assert.match(page, /^<!doctype html>\n<html lang="en">\n<meta charset="utf-8">\n<meta http-equiv/);
+  // The policy leaves room for the export's own inline <style>, and the page
+  // loads nothing else (no scripts, external styles or images).
+  assert.match(page, /<style>\n/);
+  assert.doesNotMatch(page, /<script|<link|<img|src=/i);
+});
+
+test('cut40 item 6: the HTML meta line says how many messages were missed', () => {
+  const { api } = load();
+  const thread = [{ sender: 'human', content: [{ type: 'text', text: 'q' }] }];
+  const one = api.buildHtml(thread, { title: 't', missed: 1 });
+  assert.match(one, /<div class="meta">[^\n]* · 1 message could not be copied[^\n]*<\/div>/);
+  const two = api.buildHtml(thread, { title: 't', missed: 2 });
+  assert.match(two, / · 2 messages could not be copied/);
+  assert.doesNotMatch(api.buildHtml(thread, { title: 't' }), /could not be copied/);
+});
+
+// ---------- unknown content block types (earlier audit #9) ----------
+
+const UNKNOWN = { type: 'document', source: { data: 'SECRET-RAW-DATA' }, text: 'SECRET-RAW-TEXT' };
+
+test('unknown block types show a short placeholder in Markdown, never their data', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [{ type: 'text', text: 'before' }, UNKNOWN, { type: 'text', text: 'after' }] });
+  assert.equal(md, 'before\n\n*[unsupported content: document]*\n\nafter');
+  assert.doesNotMatch(md, /SECRET/);
+});
+
+test('unknown block types show a short placeholder in HTML, never their data', () => {
+  const { api } = load();
+  const b = body(html(api, [UNKNOWN]));
+  assert.equal(b, '<p class="placeholder">[unsupported content: document]</p>');
+});
+
+test('unknown block type names are cut down to safe characters', () => {
+  const { api } = load();
+  const hostile = { type: '<script>x</script>*_`[a](b)', data: 'SECRET' };
+  const md = api.renderMessageToMarkdown({ content: [hostile] });
+  assert.equal(md, '*[unsupported content: scriptxscript\\_ab]*');
+  assert.equal(body(html(api, [hostile])), '<p class="placeholder">[unsupported content: scriptxscript_ab]</p>');
+  assert.equal(api.renderMessageToMarkdown({ content: [{ data: 'SECRET' }] }), '*[unsupported content: unknown]*');
+  assert.equal(api.renderMessageToMarkdown({ content: [{ type: 'server_tool_use' }] }),
+    '*[unsupported content: server\\_tool\\_use]*');
+});
+
+test('known block types hidden by prefs or empty are not reported as unsupported', () => {
+  const { api } = load({ gmStore: { includeThinking: false, includeToolUse: false } });
+  const md = api.renderMessageToMarkdown({ content: [
+    { type: 'thinking', thinking: 't' }, { type: 'tool_use', name: 'x', input: {} },
+    { type: 'tool_result', content: 'r' }, { type: 'text', text: '' }, null, { type: 'text', text: 'ok' },
+  ] });
+  assert.equal(md, 'ok');
+});
+
+test('a message with only an unknown block exports the placeholder, not *[empty]*', () => {
+  const { api } = load();
+  const md = api.buildMarkdown([{ sender: 'assistant', content: [UNKNOWN] }], { title: 't' });
+  assert.ok(md.includes('## Claude\n\n*[unsupported content: document]*\n'));
+  assert.doesNotMatch(md, /SECRET|\*\[empty\]\*/);
+});

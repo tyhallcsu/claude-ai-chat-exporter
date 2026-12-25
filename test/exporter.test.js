@@ -639,3 +639,25 @@ test('#31 export refreshes usage without affecting the result; auto refresh is r
   await env.api.refreshUsage(true);
   assert.equal(usageCalls(env).length, 2);
 });
+
+// ---------- audit 2026-12-24 (cut40) item 9: unparseable timestamps ----------
+
+test('a timestamp that does not parse renders the plain heading, not "Invalid Date"', () => {
+  const { api } = load();
+  const thread = [
+    { sender: 'assistant', created_at: 'garbage', content: [{ type: 'text', text: 'a' }] },
+    { sender: 'human', created_at: 'n/a', content: [{ type: 'text', text: 'b' }] },
+  ];
+  const md = api.buildMarkdown(thread, { title: 't' });
+  assert.ok(md.includes('## Claude\n\na\n'), md);
+  assert.ok(md.includes('## Human\n\nb\n'), md);
+  const page = api.buildHtml(thread, { title: 't' });
+  assert.doesNotMatch(md + page, /Invalid Date/);
+  assert.doesNotMatch(page, /<span class="ts">/);
+});
+
+test('a valid timestamp still renders in the heading', () => {
+  const { api } = load();
+  const md = api.buildMarkdown([{ sender: 'assistant', created_at: '2026-12-24T12:00:00Z', content: [{ type: 'text', text: 'a' }] }], { title: 't' });
+  assert.match(md, /## Claude — Dec 24, 2026/);
+});

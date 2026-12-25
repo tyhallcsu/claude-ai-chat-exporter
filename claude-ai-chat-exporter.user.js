@@ -123,7 +123,10 @@
   function formatTimestamp(iso) {
     if (!iso) return null;
     try {
-      return new Date(iso).toLocaleString(undefined, {
+      // An unparseable value gives an Invalid Date, which doesn't throw.
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toLocaleString(undefined, {
         year: 'numeric', month: 'short', day: 'numeric',
         hour: 'numeric', minute: '2-digit',
       });
@@ -1133,6 +1136,14 @@
     return String(value).replace(/[\\`*_[\]~]/g, '\\$&');
   }
 
+  const KNOWN_BLOCKS = new Set(['text', 'thinking', 'tool_use', 'tool_result', 'image']);
+
+  // A block type the renderers don't know shows as a short note with its type
+  // name cut down to safe characters; its data is never written out.
+  function unsupportedBlockType(p) {
+    return String(p?.type ?? '').replace(/[^\w.-]/g, '').slice(0, 40) || 'unknown';
+  }
+
   function stringifyToolInput(input) {
     if (input == null) return '';
     try { return JSON.stringify(input, null, 2); } catch { return String(input); }
@@ -1174,6 +1185,8 @@
         if (body) out.push(`**← tool_result${p.is_error ? ' (error)' : ''}**\n\n${fence(body)}`);
       } else if (type === 'image') {
         out.push('*[image]*');
+      } else if (p && typeof p === 'object' && !KNOWN_BLOCKS.has(type)) {
+        out.push(`*[unsupported content: ${escapeMarkdownInline(unsupportedBlockType(p))}]*`);
       }
     }
 
@@ -1485,6 +1498,8 @@
         if (body) out.push(`<details class="tool${err}"><summary>Tool result${err ? ' (error)' : ''}</summary>\n${codeHtml(body)}</details>`);
       } else if (type === 'image') {
         out.push('<p class="placeholder">[image]</p>');
+      } else if (p && typeof p === 'object' && !KNOWN_BLOCKS.has(type)) {
+        out.push(`<p class="placeholder">[unsupported content: ${escapeHtml(unsupportedBlockType(p))}]</p>`);
       }
     }
 
@@ -1519,6 +1534,7 @@
     return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>${escapeHtml(meta.title)}</title>
 <style>
   :root { color-scheme: light dark; }
@@ -1540,7 +1556,7 @@
   @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e6e6e6; } }
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
-<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
+<div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
 ${rows}
 `;
   }
@@ -1559,10 +1575,15 @@ ${rows}
     for (const sel of SELECTORS.messageActionsGroups) {
       const groups = Array.from(document.querySelectorAll(sel));
       if (!groups.length) continue;
-      // Bars without a copy button (e.g. a still-streaming turn) are skipped.
-      return groups
-        .map((group, index) => ({ index, type: groupRole(group), copyBtn: group.querySelector(SELECTORS.copyButton) }))
-        .filter((item) => item.copyBtn);
+      // A bar without a copy button that sits before a copyable one is a
+      // turn we can't copy: it stays (copyBtn null) and becomes a missed
+      // placeholder. Copy-less bars after the last copyable one (e.g. a
+      // still-streaming turn) are dropped.
+      const items = groups
+        .map((group, index) => ({ index, type: groupRole(group), copyBtn: group.querySelector(SELECTORS.copyButton) }));
+      let last = items.length - 1;
+      while (last >= 0 && !items[last].copyBtn) last--;
+      return items.slice(0, last + 1);
     }
     return [];
   }
@@ -1604,6 +1625,7 @@ ${rows}
     try {
       for (let i = 0; i < items.length; i++) {
         statusDiv.textContent = `Fallback export ${i + 1}/${items.length}...`;
+        if (!items[i].copyBtn) continue;
         active = i;
         items[i].copyBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
         items[i].copyBtn.click();
@@ -1617,8 +1639,9 @@ ${rows}
       else delete clipboard.writeText;
     }
 
-    // A copy that timed out stays in the thread as a placeholder, flagged
-    // missed, so the turn order survives and the export can say what is gone.
+    // A copy that timed out, or a bar with no copy button, stays in the
+    // thread as a placeholder, flagged missed, so the turn order survives and
+    // the export can say what is gone.
     return items.map((it, i) => ({
       sender: it.type === 'assistant' ? 'assistant' : 'human',
       created_at: null,
