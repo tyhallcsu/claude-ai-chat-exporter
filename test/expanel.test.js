@@ -294,3 +294,45 @@ test('preview: leaving the custom box renders at once, and only when something i
   await new Promise((r) => p.env.clock.setTimeout(r, 1000));
   assert.equal(p.text.value, 'unchanged');
 });
+
+// ---------- cut56: shortcut in a text field, one status at a time ----------
+
+test('Option+Shift+E typing ´ in a text field is left alone; a real E still exports there', async () => {
+  const fields = [{ tagName: 'TEXTAREA' }, { tagName: 'INPUT' }, { tagName: 'DIV', isContentEditable: true }];
+  const fire = async (evt) => {
+    const env = withInit(() => load({ pathname: `/chat/${CHAT}`, fetch: async () => jsonRes(200, chatData()) }));
+    const keys = [];
+    env.ctx.window.addEventListener = (type, fn) => { if (type === 'keydown') keys.push(fn); };
+    env.ctx.__init();
+    await new Promise((r) => setTimeout(r, 0));
+    const before = env.fetchCalls.length;
+    let prevented = false;
+    keys[0]({ altKey: true, shiftKey: true, ...evt, preventDefault() { prevented = true; } });
+    await new Promise((r) => setTimeout(r, 0));
+    return { prevented, exported: env.fetchCalls.length > before };
+  };
+  for (const target of fields) {
+    const typed = await fire({ key: '´', code: 'KeyE', target });
+    assert.deepEqual(typed, { prevented: false, exported: false }, `´ in ${target.tagName}`);
+    const real = await fire({ key: 'E', code: 'KeyE', target });
+    assert.deepEqual(real, { prevented: true, exported: true }, `E in ${target.tagName}`);
+  }
+  assert.deepEqual(await fire({ key: '´', code: 'KeyE', target: { tagName: 'BODY' } }), { prevented: true, exported: true });
+});
+
+test('a success toast still showing is replaced by the next export, not stacked', async () => {
+  const env = load({ fakeClock: true, pathname: `/chat/${CHAT}`, fetch: async () => jsonRes(200, chatData()) });
+  await env.api.startExport('markdown');
+  assert.equal(statuses(env)[0].getAttribute('data-state'), 'success');
+  await env.api.startExport('markdown');
+  assert.equal(statuses(env).length, 1);
+
+  const proj = load({ fakeClock: true, pathname: '/project/p1', fetch: async (url) => {
+    if (url.endsWith('/projects/p1/conversations')) return jsonRes(200, { data: [{ uuid: CHAT, name: 'Synthetic chat' }] });
+    return url.includes(`chat_conversations/${CHAT}?`) ? jsonRes(200, chatData()) : jsonRes(404, {});
+  } });
+  await proj.api.startProjectExport('markdown');
+  assert.equal(statuses(proj)[0].getAttribute('data-state'), 'success');
+  await proj.api.startExport('markdown');
+  assert.equal(statuses(proj).length, 1, 'project export toasts (8 s) do not stack either');
+});
