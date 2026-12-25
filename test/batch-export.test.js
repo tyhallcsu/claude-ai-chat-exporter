@@ -282,7 +282,7 @@ test('#25 + #24 the dialog offers "Download as one ZIP" and the batch lands in o
   while (e.api.STATE.isExporting || !e.downloads.length) await new Promise((r) => setImmediate(r));
   assert.equal(e.downloads.length, 1, 'one download');
   assert.match(e.downloads[0].filename, /^claude_chats_\d{4}-\d\d-\d\d\.zip$/);
-  const text = Buffer.from(e.blobs[0].parts[0]).toString('utf8');
+  const text = Buffer.concat(e.blobs[0].parts).toString('utf8');
   assert.match(text, /Synthetic_recipe_notes_dddddddd\.md/);
   assert.match(text, /Synthetic_travel_budget_dddddddd\.md/);
   assert.match(text, /manifest\.json/);

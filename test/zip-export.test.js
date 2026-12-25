@@ -54,11 +54,12 @@ function parseZip(bytes, api) {
   return entries;
 }
 
-const blobBytes = (blob) => {
-  assert.equal(blob.parts.length, 1);
-  assert.ok(blob.parts[0] instanceof Uint8Array || ArrayBuffer.isView(blob.parts[0]), 'binary blob');
-  return blob.parts[0];
+// buildZip returns the archive as Blob parts; join them to read it back.
+const zipBytes = (parts) => {
+  assert.ok(Array.isArray(parts) && parts.every((x) => ArrayBuffer.isView(x)), 'binary parts');
+  return new Uint8Array(Buffer.concat(parts));
 };
+const blobBytes = (blob) => zipBytes(blob.parts);
 
 test('#24 crc32 known vectors', () => {
   const { api } = load();
@@ -74,12 +75,12 @@ test('#24 crc32 known vectors', () => {
 test('#24 buildZip: local headers and central directory parse back', () => {
   const { api } = load();
   const bin = new Uint8Array([0, 1, 2, 255, 254]);
-  const zip = api.buildZip([
+  const zip = zipBytes(api.buildZip([
     { name: 'a.txt', data: 'hello' },
     { name: 'dir/ünïcode 📎.md', data: '# hi\n' },
     { name: 'empty.txt', data: '' },
     { name: 'bin.dat', data: bin },
-  ], new Date(2030, 0, 8, 12, 30, 10));
+  ], new Date(2030, 0, 8, 12, 30, 10)));
   const entries = parseZip(zip, api);
   assert.deepEqual(entries.map((e) => e.name), ['a.txt', 'dir/ünïcode 📎.md', 'empty.txt', 'bin.dat']);
   assert.equal(entries[0].text, 'hello');
@@ -91,8 +92,26 @@ test('#24 buildZip: local headers and central directory parse back', () => {
   assert.equal(buf.readUInt16LE(10), (12 << 11) | (30 << 5) | 5);
   assert.equal(buf.readUInt16LE(12), ((2030 - 1980) << 9) | (1 << 5) | 8);
   // Empty archive is just an end record.
-  assert.equal(api.buildZip([]).length, 22);
-  assert.deepEqual(parseZip(api.buildZip([])), []);
+  assert.equal(zipBytes(api.buildZip([])).length, 22);
+  assert.deepEqual(parseZip(zipBytes(api.buildZip([]))), []);
+});
+
+test('buildZip parts join to the same bytes as the single-buffer writer', () => {
+  const { api } = load();
+  const bin = new Uint8Array(300).map((_, i) => (i * 13) & 0xff);
+  const parts = api.buildZip([
+    { name: 'a.txt', data: 'hello' },
+    { name: 'dir/ünï 📎.md', data: '# hi\n' },
+    { name: 'empty.txt', data: '' },
+    { name: 'bin.dat', data: bin },
+  ], new Date(2030, 0, 8, 12, 30, 10));
+  const bytes = zipBytes(parts);
+  assert.equal(bytes.length, 712);
+  // sha256 of the archive the pre-parts buildZip wrote for this input.
+  assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),
+    'cfe1e00566066212f928821abfe8ab628f1a03501f0592d376cedb1bd350607f');
+  // Entry data is handed through, not copied.
+  assert.ok(parts.includes(bin));
 });
 
 test('#24 zip entry names: no traversal, separators, control chars or leading dots', () => {
@@ -260,4 +279,61 @@ test('#24 project export without projectZip still downloads per-chat files', asy
   await env.api.startProjectExport();
   assert.ok(env.downloads.length > 1);
   assert.ok(env.downloads.every((d) => !d.filename.endsWith('.zip')));
+});
+
+// Records the length of every Uint8Array the userscript allocates.
+function spyUint8(env) {
+  const sizes = [];
+  const Base = env.ctx.Uint8Array;
+  env.ctx.Uint8Array = class extends Base {
+    constructor(...args) { super(...args); sizes.push(this.length); }
+  };
+  return sizes;
+}
+
+test('project ZIP is handed to the Blob as parts, never copied into one archive-sized buffer', async () => {
+  const env = projectEnv({ projectZip: true, format: 'markdown' });
+  const sizes = spyUint8(env);
+  await env.api.startProjectExport();
+  assert.equal(env.blobs.length, 1);
+  assert.equal(env.blobs[0].type, 'application/zip');
+  const total = blobBytes(env.blobs[0]).length;
+  assert.ok(env.blobs[0].parts.length > 1);
+  assert.ok(sizes.length > 0, 'spy saw the writer allocate headers');
+  const biggest = Math.max(...sizes);
+  assert.ok(biggest < total / 2, `largest allocation ${biggest} of a ${total}-byte archive`);
+});
+
+test('single-chat ZIP is handed to the Blob as parts too', async () => {
+  const env = chatEnv({ zipArchive: true, format: 'markdown' });
+  const sizes = spyUint8(env);
+  await env.api.startExport();
+  const total = blobBytes(env.blobs[0]).length;
+  assert.ok(Math.max(...sizes) < total / 2);
+});
+
+test('project ZIP stops fetching once the archive size limit is reached', async () => {
+  const full = projectEnv({ projectZip: true, format: 'markdown' });
+  const all = await full.api.startProjectExport();
+  assert.equal(all.chats.length, 3);
+  assert.ok(all.chats.every((c) => c.status === 'ok'));
+  const entries = parseZip(blobBytes(full.blobs[0]));
+  const size = (name) => entries.find((e) => e.name === name).data.length;
+  const first = all.chats[0];
+  const firstBytes = size(first.filename) + size(first.attachments.find((a) => a.status === 'included').path);
+  const fetched = (env) => env.fetchCalls.filter((u) => /chat_conversations\//.test(u)).length;
+
+  // Chat 1 fits; chat 2 does not, so chat 3 is never fetched.
+  const env = projectEnv({ projectZip: true, format: 'markdown' });
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: firstBytes + 1 });
+  assert.equal(fetched(env), 2, env.fetchCalls.join('\n'));
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'skipped', 'skipped']);
+  for (const c of manifest.chats.slice(1)) assert.equal(c.reason, 'Archive size limit reached.');
+  assert.equal(manifest.exported, 1);
+  assert.equal(manifest.failed, 0);
+  assert.equal(manifest.cancelled, false);
+  assert.equal(manifest.archive_full, true);
+  const names = parseZip(blobBytes(env.blobs[0])).map((e) => e.name);
+  assert.deepEqual(names, [first.filename, first.attachments.find((a) => a.status === 'included').path, 'manifest.json']);
+  assert.match(env.notifications.at(-1).text ?? String(env.notifications.at(-1)), /size limit/);
 });

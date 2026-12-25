@@ -179,7 +179,7 @@ test('#22 ZIP export: the export file, attachment text and manifest are redacted
   const env = chatEnv({ gmStore: { ...ALL_ON, zipArchive: true } });
   await env.api.startExport();
   assert.equal(env.blobs[0].type, 'application/zip');
-  const bytes = Buffer.from(env.blobs[0].parts[0]);
+  const bytes = Buffer.concat(env.blobs[0].parts);
   // STORE entries are uncompressed, so the archive bytes are searchable.
   const all = bytes.toString('utf8');
   assertNoLeaks(all);

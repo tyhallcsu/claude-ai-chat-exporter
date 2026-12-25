@@ -68,7 +68,7 @@ test('buildZip refuses more than 65535 entries instead of wrapping the count', (
   const entry = { name: 'a.txt', data: new Uint8Array(0) };
   const many = new Array(65536).fill(entry);
   assert.throws(() => api.buildZip(many), /65536 files.*65535/);
-  const max = api.buildZip(new Array(65535).fill(entry));
+  const max = Buffer.concat(api.buildZip(new Array(65535).fill(entry)));
   const end = Buffer.from(max.buffer, max.byteOffset + max.length - 22, 22);
   assert.equal(end.readUInt16LE(10), 65535);
 });

@@ -1647,9 +1647,10 @@ ${rows}
 
   // ---------- output ----------
 
+  // content: a string, bytes, or an array of Blob parts (buildZip's output).
   function downloadFile(content, filename, mime) {
     const type = typeof content === 'string' ? `${mime};charset=utf-8` : mime;
-    const blob = new Blob([content], { type });
+    const blob = new Blob(Array.isArray(content) ? content : [content], { type });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1673,6 +1674,7 @@ ${rows}
   // (general-purpose flag bit 11). No ZIP64, so the archive is capped well
   // under 4 GB by ZIP_MAX_BYTES.
   const ZIP_MAX_BYTES = 256 * 1024 * 1024;
+  const ZIP_FULL_REASON = 'Archive size limit reached.';
   const TEXT_EXTS = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|ts|py|rb|go|rs|java|c|cpp|h|sh|ya?ml|toml|ini|log|sql)$/i;
 
   let crcTable = null;
@@ -1700,7 +1702,9 @@ ${rows}
     };
   }
 
-  // entries: [{ name, data: string | Uint8Array }] -> Uint8Array of a .zip.
+  // entries: [{ name, data: string | Uint8Array }] -> the .zip as an array of
+  // Uint8Array parts, in order, for new Blob(parts). Entry bytes are passed
+  // through rather than copied into one archive-sized buffer.
   function buildZip(entries, when = new Date()) {
     // The end record keeps the count in 16 bits; more would wrap silently.
     if (entries.length > 0xffff) {
@@ -1755,10 +1759,7 @@ ${rows}
     ev.setUint16(10, entries.length, true);
     ev.setUint32(12, cdSize, true);
     ev.setUint32(16, offset, true);
-    const out = new Uint8Array(offset + cdSize + end.length);
-    let p = 0;
-    for (const part of [...locals, ...centrals, end]) { out.set(part, p); p += part.length; }
-    return out;
+    return [...locals, ...centrals, end];
   }
 
   // One path segment: no separators, control characters or leading dots, so
@@ -1812,7 +1813,7 @@ ${rows}
         }
         const data = utf8(content);
         if (data.length > budget.left) {
-          manifest.push({ ...item, status: 'skipped', reason: 'Archive size limit reached.' });
+          manifest.push({ ...item, status: 'skipped', reason: ZIP_FULL_REASON });
           continue;
         }
         budget.left -= data.length;
@@ -2947,7 +2948,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   // Always downloads; the clipboard option doesn't apply to many files.
   // picked: { chats, projectId, label } from the batch dialog (#25); without
   // it the open project's chats are listed and all of them exported.
-  async function startProjectExport(formatOverride, picked = null) {
+  // zipBudget: archive byte limit (tests pass a small one).
+  async function startProjectExport(formatOverride, picked = null, { zipBudget = ZIP_MAX_BYTES } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return null; }
     STATE.isExporting = true;
     const kind = picked ? 'Batch' : 'Project';
@@ -2985,7 +2987,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       let failed = 0;
       // One ZIP (#24): files are collected here and downloaded once at the end.
       const names = uniqueNamer();
-      const zip = prefs.projectZip ? { entries: [], unique: uniqueNamer(), budget: { left: ZIP_MAX_BYTES } } : null;
+      const zip = prefs.projectZip ? { entries: [], unique: uniqueNamer(), budget: { left: zipBudget }, full: false } : null;
 
       const { results, cancelled } = await runBatch(chats, async (chat, i) => {
         if (!ctl.cancelled) {
@@ -3002,7 +3004,13 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         const base = redactedFileBase(rawTitle, chat.id, rules);
         if (zip) {
           const bytes = new TextEncoder().encode(content);
-          if (bytes.length > zip.budget.left) throw new Error('Archive size limit reached.');
+          // A full archive stops the batch: later chats would only be fetched
+          // to be thrown away, so they stay unfetched and are listed skipped.
+          if (bytes.length > zip.budget.left) {
+            zip.full = true;
+            ctl.cancelled = true;
+            return { skipped: ZIP_FULL_REASON };
+          }
           zip.budget.left -= bytes.length;
           const filename = zip.unique(`${base}.${ext}`);
           zip.entries.push({ name: filename, data: bytes });
@@ -3018,7 +3026,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
       });
 
-      const exported = results.filter((r) => r.ok).length;
+      const full = !!zip?.full;
+      const exported = results.filter((r) => r.ok && !r.value.skipped).length;
       manifest = {
         exporter: 'claude-ai-chat-exporter',
         version: VERSION,
@@ -3029,13 +3038,15 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         total,
         exported,
         failed,
-        cancelled,
+        cancelled: cancelled && !full,
+        ...(full ? { archive_full: true } : {}),
         ...(listGap ? { incomplete: true, incomplete_reason: listGap } : {}),
         ...(rules.patterns.length ? { redaction: rules.labels } : {}),
         chats: chats.map((chat, i) => {
           const r = results[i];
           const name = redactName(chat.name);
-          if (!r) return { uuid: chat.id, name, status: 'skipped' };
+          if (!r) return { uuid: chat.id, name, status: 'skipped', ...(full ? { reason: ZIP_FULL_REASON } : {}) };
+          if (r.ok && r.value.skipped) return { uuid: chat.id, name, status: 'skipped', reason: r.value.skipped };
           if (!r.ok) return { uuid: chat.id, name, status: 'failed', error: r.error };
           return {
             uuid: chat.id, name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
@@ -3053,10 +3064,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       }
 
       const summary = `Exported ${exported} of ${total} chats` +
-        (failed ? `, ${failed} failed` : '') + (cancelled ? ', cancelled' : '') +
+        (failed ? `, ${failed} failed` : '') + (full ? '; the archive size limit was reached' : cancelled ? ', cancelled' : '') +
         (listGap ? `; the chat list is incomplete (${listGap})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
-      setStatusState(statusDiv, failed || cancelled || listGap ? 'error' : 'success');
+      setStatusState(statusDiv, failed || cancelled || full || listGap ? 'error' : 'success');
       text.textContent = summary;
       notify(summary);
       void refreshUsage();
