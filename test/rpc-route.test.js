@@ -269,3 +269,68 @@ test('mapper: unknown block kinds pass through and are ignored by the renderer',
   assert.deepEqual({ ...api.normalizeRpcBlock('plain') }, { type: 'text', text: 'plain' });
   assert.deepEqual({ ...api.normalizeRpcBlock({ image: { mediaType: 'image/png' } }) }, { type: 'image' });
 });
+
+// ---------- cut70 items 7 and 8: RPC citations, RPC exports labelled ----------
+
+const RPC_NOTE = 'RPC route (response shape unconfirmed)';
+const rpcEnv = (extra = {}) => {
+  const { fn } = routeFetch({ rpc: { GetConversationTree: () => jsonRes(200, structuredClone(RPC_BODY)) } });
+  return load({ pathname: CHAT_PATH, fetch: fn, ...extra });
+};
+
+test('cut70 item 8: an RPC export says so in Markdown, HTML and JSON', async () => {
+  const md = rpcEnv();
+  await md.api.startExport('markdown');
+  assert.ok(blobText(md).includes(`\n- **Read from:** ${RPC_NOTE}\n`), blobText(md));
+  assert.match(statusText(md), /^Done\. Downloaded [^ ]+\.md$/, 'no warning: nothing was lost');
+
+  const html = rpcEnv();
+  await html.api.startExport('html');
+  assert.match(blobText(html), /<div class="meta">[^\n]* · read from the RPC route \(response shape unconfirmed\)/);
+
+  const json = rpcEnv();
+  await json.api.startExport('json');
+  assert.equal(JSON.parse(blobText(json)).extraction, 'RPC route');
+});
+
+test('cut70 item 8: preview and selection of an RPC chat are labelled; a REST export is not', async () => {
+  const env = rpcEnv();
+  const loaded = await env.api.loadThread({ textContent: '' });
+  assert.equal(loaded.source, 'RPC route');
+  env.api.buildPreviewDialog(loaded);
+  const dlg = env.ctx.document.getElementById('tyhallcsu-claude-exporter-preview');
+  assert.ok(env.walk(dlg).find((n) => n.className === 'tce-preview').value.includes(`\n- **Read from:** ${RPC_NOTE}\n`));
+
+  const sel = rpcEnv();
+  const picked = await sel.api.loadThread({ textContent: '' });
+  sel.api.buildSelectDialog(picked);
+  const sdlg = sel.ctx.document.getElementById('tyhallcsu-claude-exporter-select');
+  const btn = (t) => sel.walk(sdlg).find((n) => n.tagName === 'BUTTON' && n.textContent === t);
+  btn('Select all').dispatch('click');
+  sel.api.savePref('format', 'json');
+  btn('Export selected').dispatch('click');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(JSON.parse(sel.blobs.at(-1).parts.join('')).extraction, 'RPC route');
+
+  const { fn } = routeFetch({ rest: jsonRes(200, fixture('owned-branched.json')) });
+  const rest = load({ pathname: CHAT_PATH, fetch: fn });
+  await rest.api.startExport('json');
+  assert.equal('extraction' in JSON.parse(blobText(rest)), false);
+});
+
+test('cut70 item 7: RPC text blocks keep their citations, so sources are listed', async () => {
+  const { api } = load();
+  const cites = [{ url: 'https://ex.org/a', title: 'A' }];
+  assert.deepEqual(api.normalizeRpcBlock({ type: 'text', text: 'X', citations: cites }),
+    { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(api.normalizeRpcBlock({ text: { text: 'X', citations: cites } }),
+    { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(api.normalizeRpcBlock({ type: 'text', text: 'X' }), { type: 'text', text: 'X' });
+
+  const body = structuredClone(RPC_BODY);
+  body.conversation.chatMessages[4].content[0].citations = cites;
+  const { fn } = routeFetch({ rpc: { GetConversationTree: () => jsonRes(200, body) } });
+  const env = load({ pathname: CHAT_PATH, fetch: fn });
+  await env.api.startExport('markdown');
+  assert.ok(blobText(env).includes('Totals added.\n\n**Sources**\n\n1. [A](<https://ex.org/a>)'), blobText(env));
+});

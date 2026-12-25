@@ -142,3 +142,94 @@ test('fallback label: an export from the selection dialog or preview of a fallba
   await env.api.startExport('json', { data: loaded.data, thread: loaded.thread, url: loaded.url, title: loaded.title });
   assert.equal(JSON.parse(env.blobs.at(-1).parts.join('')).extraction, 'copy-button fallback');
 });
+
+// ---------- cut70 items 4 and 5: fallback preview, ZIP manifest, lasting warning ----------
+
+const PREVIEW_ID = 'tyhallcsu-claude-exporter-preview';
+const statusNode = (env) => env.created.find((n) => n.id === 'tyhallcsu-claude-exporter-status');
+const waitClock = (env, ms) => new Promise((resolve) => env.ctx.setTimeout(resolve, ms));
+// The export time is the only line allowed to differ between preview and file.
+const dropTime = (t) => t.replace(/^- \*\*Exported:\*\* .*$/m, '');
+
+// Names and texts of a STORE ZIP, read through its central directory.
+function zipEntries(blob) {
+  const buf = Buffer.concat(blob.parts.map((p) => Buffer.from(p.buffer, p.byteOffset, p.length)));
+  const eocd = buf.length - 22;
+  const out = {};
+  for (let i = 0, p = buf.readUInt32LE(eocd + 16); i < buf.readUInt16LE(eocd + 10); i++) {
+    const size = buf.readUInt32LE(p + 20);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const local = buf.readUInt32LE(p + 42);
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    out[buf.toString('utf8', p + 46, p + 46 + nameLen)] = buf.toString('utf8', start, start + size);
+    p += 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
+  }
+  return out;
+}
+
+test('cut70 item 4: the preview of a fallback chat is the downloaded file, Read from line included', async () => {
+  const env = domEnv('dom-testids.html', { fetch: async () => jsonRes(404, {}) });
+  const loaded = await env.api.loadThread({ textContent: '' });
+  env.api.buildPreviewDialog(loaded);
+  const all = env.walk(env.ctx.document.getElementById(PREVIEW_ID));
+  const preview = all.find((n) => n.className === 'tce-preview').value;
+  assert.ok(preview.includes('\n- **Read from:** copy-button fallback (no thinking, tools, attachments or timestamps)\n'), preview);
+  all.find((n) => n.tagName === 'BUTTON' && n.textContent === 'Download').dispatch('click');
+  await waitClock(env, 0);
+  assert.equal(dropTime(preview), dropTime(env.blobs.at(-1).parts.join('')));
+});
+
+test('cut70 item 4: a fallback ZIP manifest names the extraction and the missed messages', async () => {
+  const env = domEnv('dom-testids.html', { fetch: async () => jsonRes(404, {}), gmStore: { zipArchive: true } });
+  const loaded = await env.api.loadThread({ textContent: '' });
+  const thread = loaded.thread.map((m, i) => (i === 1 ? { ...m, missed: true } : m));
+  await env.api.startExport('markdown', { ...loaded, thread });
+  const files = zipEntries(env.blobs.at(-1));
+  const manifest = JSON.parse(files['manifest.json']);
+  assert.equal(manifest.extraction, 'copy-button fallback');
+  assert.equal(manifest.missed_messages, 1);
+});
+
+test('cut70 item 4: an API ZIP manifest has no extraction or missed_messages', async () => {
+  const env = domEnv('dom-testids.html', { fetch: async () => jsonRes(200, fixture('owned-branched.json')), gmStore: { zipArchive: true } });
+  await env.api.startExport('markdown');
+  const manifest = JSON.parse(zipEntries(env.blobs.at(-1))['manifest.json']);
+  assert.equal('extraction' in manifest, false);
+  assert.equal('missed_messages' in manifest, false);
+});
+
+test('cut70 item 5: a fallback warning stays until dismissed and the notification says it', async () => {
+  for (const action of ['download', 'copy']) {
+    const env = domEnv('dom-testids.html', { fetch: async () => jsonRes(404, {}) });
+    await env.api.startExport('markdown', null, { action });
+    await waitClock(env, 10000);
+    const node = statusNode(env);
+    assert.ok(node.parent, `${action}: status still on screen after 10 s`);
+    assert.equal(node.getAttribute('data-state'), 'warning');
+    assert.ok(node.textContent.endsWith(FALLBACK_NOTE), node.textContent);
+    assert.ok(env.notifications.at(-1).text.endsWith(FALLBACK_NOTE), env.notifications.at(-1).text);
+    const dismiss = node.children.find((c) => c.tagName === 'BUTTON');
+    assert.equal(dismiss.getAttribute('aria-label'), 'Dismiss warning message');
+    dismiss.dispatch('click');
+    assert.equal(node.parent, null);
+  }
+});
+
+test('cut70 item 5: a missed-message warning stays too; a clean export keeps the short success toast', async () => {
+  const env = domEnv('dom-testids.html', { fetch: async () => jsonRes(200, fixture('owned-branched.json')) });
+  const loaded = await env.api.loadThread({ textContent: '' });
+  const thread = loaded.thread.map((m, i) => (i === 0 ? { ...m, missed: true } : m));
+  await env.api.startExport('markdown', { ...loaded, thread });
+  await waitClock(env, 10000);
+  assert.equal(statusNode(env).getAttribute('data-state'), 'warning');
+  assert.ok(statusNode(env).parent);
+  assert.match(env.notifications.at(-1).text, /\(1 message could not be copied\)$/);
+
+  const clean = domEnv('dom-testids.html', { fetch: async () => jsonRes(200, fixture('owned-branched.json')) });
+  await clean.api.startExport('markdown');
+  const node = statusNode(clean);
+  assert.equal(node.getAttribute('data-state'), 'success');
+  await waitClock(clean, 10000);
+  assert.equal(node.parent, null, 'success toast went away');
+  assert.match(clean.notifications.at(-1).text, /^Downloaded [^ ]+\.md$/);
+});
