@@ -29,9 +29,12 @@ const page = (title, body = '') => `<!doctype html>
 
 // files: path -> { body, type } that a test can publish (e.g. a downloaded
 // export, to open it from this origin).
+// faults: path -> list of HTTP statuses that the next GETs of that path get
+// instead of the fixture, one per request (e.g. [429] for one rate limit).
 export function startServer() {
   const requests = [];
   const files = new Map();
+  const faults = new Map();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     requests.push({ method: req.method, path: url.pathname, search: url.search });
@@ -49,6 +52,8 @@ export function startServer() {
 
     if (p.startsWith('/api/')) {
       if (req.method !== 'GET') return send(405, { error: 'read-only fake' });
+      const fault = faults.get(p)?.shift();
+      if (fault) return send(fault, { error: `e2e fault ${fault}` });
       const api = p.match(/^\/api\/organizations\/([^/]+)\/(.+)$/);
       if (!api) return send(404, { error: 'not found' });
       if (api[1] !== ORG) return send(403, { error: 'wrong org' });
@@ -74,7 +79,7 @@ export function startServer() {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const { port } = server.address();
-      resolve({ base: `http://127.0.0.1:${port}`, requests, files, close: () => new Promise((r) => server.close(r)) });
+      resolve({ base: `http://127.0.0.1:${port}`, requests, files, faults, close: () => new Promise((r) => server.close(r)) });
     });
   });
 }
