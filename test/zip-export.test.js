@@ -418,6 +418,7 @@ test('cut70 the ZIP file limit is watched during the batch: the ZIP and manifest
   assert.equal(manifest.archive_full, true);
   assert.equal(manifest.cancelled, false);
   assert.equal(statusEl(env).getAttribute('data-state'), 'error');
+  assert.match(statusEl(env).children[0].textContent, /the archive file limit was reached/);
 
   // A limit of 4: chat 2 would need entries 3 and 4 plus the manifest, so it
   // is left out and the batch stops there.
