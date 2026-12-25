@@ -325,3 +325,33 @@ test('cut41 a complete list shows no notice and no incomplete flag', async () =>
   await settle(e);
   assert.equal('incomplete' in JSON.parse(e.blobs.at(-1).parts.join('')), false);
 });
+
+// ---------- cut70 item 3: picks from an incomplete list that all export ----------
+
+test('cut70 picked chats from an incomplete list that all export end in success', async () => {
+  const many = Array.from({ length: 50 }, (_, k) => ({ uuid: uuid(100 + k), name: `Synthetic ${k}` }));
+  const { e, boxes, btn } = await openDialog({ recent: [...many, ...RECENT], v2Status: (o) => (o ? 500 : 200) });
+  check(boxes[0]);
+  check(boxes[1]);
+  btn('Export selected').dispatch('click');
+  await settle(e);
+  const s = statusEl(e);
+  assert.equal(s.getAttribute('data-state'), 'success');
+  assert.equal(s.getAttribute('role'), null);
+  assert.match(s.children[0].textContent, /^Exported 2 of 2 chats\. See the manifest file\.$/);
+  const manifest = JSON.parse(e.blobs.at(-1).parts.join(''));
+  assert.equal(manifest.incomplete, true);
+  assert.equal(manifest.incomplete_reason, 'chat_conversations_v2 500 on page 2');
+});
+
+test('cut70 picking every chat of an incomplete list keeps the warning', async () => {
+  const many = Array.from({ length: 50 }, (_, k) => ({ uuid: uuid(100 + k), name: `Synthetic ${k}` }));
+  const { e, btn } = await openDialog({ recent: [...many, ...RECENT], v2Status: (o) => (o ? 500 : 200) });
+  btn('Select all').dispatch('click');
+  btn('Export selected').dispatch('click');
+  await settle(e);
+  const s = statusEl(e);
+  assert.equal(s.getAttribute('data-state'), 'error');
+  assert.match(s.children[0].textContent, /; the chat list is incomplete \(chat_conversations_v2 500 on page 2\)/);
+  assert.equal(JSON.parse(e.blobs.at(-1).parts.join('')).incomplete, true);
+});
