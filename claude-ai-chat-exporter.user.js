@@ -684,6 +684,15 @@
     throw new Error(`Could not list your chats (${failures.join(', ')}).`);
   }
 
+  // Classifies the last failed chat fetch from STATE: status is the REST
+  // status, or 429 when the RPC route (after a REST 404) was throttled, so
+  // single and batch exports retry the same failures.
+  function chatFetchFailure() {
+    const network = !STATE.chatApiStatus && STATE.chatApiNetworkError;
+    const throttled = STATE.rpcFailures.some((f) => /^\S+ 429(?: |$)/.test(f));
+    return { status: throttled ? 429 : network ? null : STATE.chatApiStatus, network };
+  }
+
   // Fetches one chat for a batch export. Throws (with .status) when neither
   // the REST nor the RPC route gives messages; the batch runner records it.
   // An RPC 429 after a REST 404 throws status 429, so the runner backs off.
@@ -695,12 +704,11 @@
     if (data?.chat_messages?.length) return data;
     const status = STATE.chatApiStatus;
     const rpc = STATE.rpcFailures.length ? `; RPC: ${STATE.rpcFailures.join(', ')}` : '';
-    const network = !status && STATE.chatApiNetworkError;
-    const err = new Error(network ? `API network error${rpc}`
+    const failure = chatFetchFailure();
+    const err = new Error(failure.network ? `API network error${rpc}`
       : status ? `API returned ${status}${rpc}` : `No messages returned${rpc}`);
-    const throttled = STATE.rpcFailures.some((f) => /^\S+ 429(?: |$)/.test(f));
-    err.status = throttled ? 429 : network ? null : status;
-    if (network) err.network = true;
+    err.status = failure.status;
+    if (failure.network) err.network = true;
     throw err;
   }
 
@@ -3261,12 +3269,13 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   const FALLBACK_LOST = 'no thinking, tools, attachments or timestamps';
 
   // Fetches the conversation and resolves the active thread (API, RPC, then
-  // the copy-button fallback). Shared by full and selected exports. A 429,
-  // 5xx or network error on a chat is retried once, SINGLE_RETRY_MS later,
-  // before the fallback; 401, 403 and 404 never are. The URL
-  // is captured before any await and the title right after loading, so an
-  // export from the non-modal selection dialog keeps describing the chat that
-  // was loaded even if claude.ai navigates elsewhere meanwhile.
+  // the copy-button fallback). Shared by full and selected exports. A 429
+  // (REST, or RPC after a REST 403/404), 5xx or network error on a chat is
+  // retried once, SINGLE_RETRY_MS later, before the fallback; 401, 403 and
+  // 404 otherwise never are. The URL is captured before any await and the
+  // title right after loading, so an export from the non-modal selection
+  // dialog keeps describing the chat that was loaded even if claude.ai
+  // navigates elsewhere meanwhile.
   async function loadThread(statusDiv) {
     if (!getRouteFromUrl()) throw new Error('Open a chat or shared chat to export.');
     const url = window.location.href;
@@ -3278,10 +3287,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
     };
     statusDiv.textContent = 'Fetching conversation...';
     let data = await fetchOnce();
-    const status = STATE.chatApiStatus;
-    const network = !status && STATE.chatApiNetworkError;
+    const { status, network } = chatFetchFailure();
     if (!data?.chat_messages?.length && (status === 429 || isTransient({ status, network }))) {
-      statusDiv.textContent = `${network ? 'API network error' : `API returned ${status}`} — retrying in ${SINGLE_RETRY_MS / 1000} s...`;
+      const why = network ? 'API network error'
+        : status === STATE.chatApiStatus ? `API returned ${status}` : `RPC returned ${status}`;
+      statusDiv.textContent = `${why} — retrying in ${SINGLE_RETRY_MS / 1000} s...`;
       await delay(SINGLE_RETRY_MS);
       statusDiv.textContent = 'Fetching conversation...';
       data = await fetchOnce();
