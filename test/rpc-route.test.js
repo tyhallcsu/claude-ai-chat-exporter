@@ -321,11 +321,10 @@ test('cut70 item 8: preview and selection of an RPC chat are labelled; a REST ex
 test('cut70 item 7: RPC text blocks keep their citations, so sources are listed', async () => {
   const { api } = load();
   const cites = [{ url: 'https://ex.org/a', title: 'A' }];
-  assert.deepEqual(api.normalizeRpcBlock({ type: 'text', text: 'X', citations: cites }),
-    { type: 'text', text: 'X', citations: cites });
-  assert.deepEqual(api.normalizeRpcBlock({ text: { text: 'X', citations: cites } }),
-    { type: 'text', text: 'X', citations: cites });
-  assert.deepEqual(api.normalizeRpcBlock({ type: 'text', text: 'X' }), { type: 'text', text: 'X' });
+  const norm = (b) => JSON.parse(JSON.stringify(api.normalizeRpcBlock(b)));
+  assert.deepEqual(norm({ type: 'text', text: 'X', citations: cites }), { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(norm({ text: { text: 'X', citations: cites } }), { type: 'text', text: 'X', citations: cites });
+  assert.deepEqual(norm({ type: 'text', text: 'X' }), { type: 'text', text: 'X' });
 
   const body = structuredClone(RPC_BODY);
   body.conversation.chatMessages[4].content[0].citations = cites;
