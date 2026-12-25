@@ -152,6 +152,8 @@ test('preview + redaction (#22): what is shown is what downloads', { skip }, asy
   await dlg.getByRole('checkbox', { name: 'Emails' }).check();
   await dlg.getByRole('checkbox', { name: 'Phone numbers' }).check();
   await dlg.getByRole('textbox', { name: /Custom words/ }).fill('synthetic plan');
+  // Typing re-renders after a short pause; the mode line changes with it.
+  await dlg.locator(`${PREVIEW}-mode`).getByText(/custom \(1\)/).waitFor();
   let shown = await area.inputValue();
   assert.doesNotMatch(shown, /alice\.e2e@example\.com|555-123-4567|synthetic plan/);
   assert.match(shown, /\[redacted\]/);

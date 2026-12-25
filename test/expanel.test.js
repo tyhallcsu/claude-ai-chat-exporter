@@ -281,3 +281,16 @@ test('closing a dialog returns focus to its opener, or the gear when the opener 
     assert.equal(d.gearFocus(), 1);
   }
 });
+
+test('preview: leaving the custom box renders at once, and only when something is pending', async () => {
+  const p = previewEnv('Project Bluebird is on.');
+  p.custom.value = 'bluebird';
+  p.custom.dispatch('input');
+  assert.match(p.text.value, /bluebird/i, 'still waiting for the pause');
+  p.custom.dispatch('change');
+  assert.ok(!/bluebird/i.test(p.text.value));
+  p.text.value = 'unchanged';
+  p.custom.dispatch('change');
+  await new Promise((r) => p.env.clock.setTimeout(r, 1000));
+  assert.equal(p.text.value, 'unchanged');
+});
