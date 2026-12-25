@@ -338,7 +338,7 @@ test('project ZIP stops fetching once the archive size limit is reached', async 
   assert.match(env.notifications.at(-1).text ?? String(env.notifications.at(-1)), /size limit/);
 });
 
-test('project ZIP skips a chat too big for the space left and still tries the next', async () => {
+test('project ZIP with almost no space left stops fetching', async () => {
   const full = projectEnv({ projectZip: true, format: 'markdown' });
   const all = await full.api.startProjectExport();
   const entries = parseZip(blobBytes(full.blobs[0]));
@@ -347,13 +347,84 @@ test('project ZIP skips a chat too big for the space left and still tries the ne
   const firstBytes = size(first.filename) + size(first.attachments.find((a) => a.status === 'included').path);
   const fetched = (env) => env.fetchCalls.filter((u) => /chat_conversations\//.test(u)).length;
 
-  // One byte is left after chat 1: chats 2 and 3 are each fetched, then skipped.
+  // One byte is left after chat 1: the archive is as good as full, so chats
+  // 2 and 3 are not fetched (cut70 item 2).
   const env = projectEnv({ projectZip: true, format: 'markdown' });
   const manifest = await env.api.startProjectExport(null, null, { zipBudget: firstBytes + 1 });
-  assert.equal(fetched(env), 3, env.fetchCalls.join('\n'));
+  assert.equal(fetched(env), 1, env.fetchCalls.join('\n'));
   assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'skipped', 'skipped']);
   for (const c of manifest.chats.slice(1)) assert.equal(c.reason, 'Archive size limit reached.');
   assert.equal(manifest.exported, 1);
   assert.equal(manifest.cancelled, false);
   assert.equal(manifest.archive_full, true);
+});
+
+// ---------- cut70 items 2 and 6: an almost-full archive and the file limit ----------
+
+// Three project chats; chat k's question is `pad[k]` characters long.
+function sizedEnv(pad) {
+  const list = fixture('project-conversations.json');
+  return load({
+    pathname: `/project/${PROJECT}`, fakeClock: true, title: 'Synthetic Project - Claude',
+    gmStore: { projectZip: true, format: 'markdown' },
+    fetch: async (url) => {
+      if (url.endsWith(`/projects/${PROJECT}/conversations`)) return jsonRes(200, list);
+      const m = url.match(/chat_conversations\/([^?]+)\?/);
+      if (!m) return jsonRes(404, {});
+      const k = list.data.findIndex((c) => c.uuid === m[1]);
+      return jsonRes(200, {
+        uuid: m[1], name: list.data[k].name, current_leaf_message_uuid: 'm1',
+        chat_messages: [{
+          uuid: 'm1', parent_message_uuid: null, sender: 'human', index: 0,
+          content: [{ type: 'text', text: `Q ${'x'.repeat(pad[k])}` }],
+          attachments: [{ file_name: 'data.csv', extracted_content: 'a,b\n1,2' }],
+        }],
+      });
+    },
+  });
+}
+const statusEl = (env) => env.created.findLast((n) => n.id === 'tyhallcsu-claude-exporter-status');
+const chatFetches = (env) => env.fetchCalls.filter((u) => /chat_conversations\//.test(u)).length;
+
+test('cut70 an oversized chat early in a project ZIP does not end the batch', async () => {
+  const probe = sizedEnv([0, 0, 0]);
+  const all = await probe.api.startProjectExport();
+  const entries = parseZip(blobBytes(probe.blobs[0]));
+  const used = entries.filter((e) => e.name !== 'manifest.json').reduce((n, e) => n + e.data.length, 0);
+  // Room for three small chats, but chat 1 is padded well past it.
+  const env = sizedEnv([used * 4, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: used });
+  assert.equal(chatFetches(env), 3);
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['skipped', 'ok', 'ok']);
+  assert.equal(manifest.chats[0].reason, 'Archive size limit reached.');
+  assert.equal(manifest.exported, 2);
+  assert.equal(manifest.archive_full, true);
+  assert.equal(all.exported, 3);
+});
+
+test('cut70 the ZIP file limit is watched during the batch: the ZIP and manifest still download', async () => {
+  // Each chat is 2 entries (the chat and data.csv) and the manifest is 1.
+  // A limit of 5 fits chats 1 and 2 and the manifest; chat 3 is not fetched.
+  const env = sizedEnv([0, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipEntryLimit: 5 });
+  assert.equal(chatFetches(env), 2);
+  assert.equal(env.blobs.length, 1);
+  assert.equal(env.blobs[0].type, 'application/zip');
+  const names = parseZip(blobBytes(env.blobs[0])).map((e) => e.name);
+  assert.equal(names.length, 5);
+  assert.equal(names.at(-1), 'manifest.json');
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', 'skipped']);
+  assert.equal(manifest.chats[2].reason, 'Archive file limit reached.');
+  assert.equal(manifest.archive_full, true);
+  assert.equal(manifest.cancelled, false);
+  assert.equal(statusEl(env).getAttribute('data-state'), 'error');
+
+  // A limit of 4: chat 2 would need entries 3 and 4 plus the manifest, so it
+  // is left out and the batch stops there.
+  const tight = sizedEnv([0, 0, 0]);
+  const m2 = await tight.api.startProjectExport(null, null, { zipEntryLimit: 4 });
+  assert.equal(chatFetches(tight), 2);
+  assert.deepEqual(m2.chats.map((c) => c.status), ['ok', 'skipped', 'skipped']);
+  for (const c of m2.chats.slice(1)) assert.equal(c.reason, 'Archive file limit reached.');
+  assert.deepEqual(parseZip(blobBytes(tight.blobs[0])).map((e) => e.name).length, 3);
 });
