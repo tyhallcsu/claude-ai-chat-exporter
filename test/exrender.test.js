@@ -304,3 +304,154 @@ test('a message with only an unknown block exports the placeholder, not *[empty]
   assert.ok(md.includes('## Claude\n\n*[unsupported content: document]*\n'));
   assert.doesNotMatch(md, /SECRET|\*\[empty\]\*/);
 });
+
+// ---------- audit 3 (cut55) item 2: multi-line tool inputs (artifacts) ----------
+// The live artifact input shape is unconfirmed; these are synthetic inputs.
+
+const CODE = 'import React from "react";\n\nexport default function App() {\n  return <p>```hi```</p>;\n}';
+const ARTIFACT = {
+  type: 'tool_use', name: 'artifacts',
+  input: { command: 'create', type: 'application/vnd.ant.react', title: 'App', content: CODE },
+};
+
+test('cut55 item 2: artifact code renders as a real multi-line fence in Markdown', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [ARTIFACT] });
+  assert.equal(md, [
+    '**→ tool_use: `artifacts`**',
+    '',
+    '```json\n{\n  "command": "create",\n  "type": "application/vnd.ant.react",\n  "title": "App"\n}\n```',
+    '',
+    '`content`:',
+    '',
+    `\`\`\`\`jsx\n${CODE}\n\`\`\`\``,
+  ].join('\n'));
+});
+
+test('cut55 item 2: artifact code renders as a <pre> with real newlines in HTML', () => {
+  const { api } = load();
+  const b = body(html(api, [ARTIFACT]));
+  assert.ok(b.includes('<pre class="code" data-lang="jsx"><code>import React from &quot;react&quot;;\n\nexport default'), b);
+  assert.ok(b.includes('<p class="label"><code>content</code></p>'));
+  assert.ok(b.includes('&quot;title&quot;: &quot;App&quot;\n}</code></pre>'));
+  assert.doesNotMatch(b, /\\n/);
+});
+
+test('cut55 item 2: language comes from language, type or the path extension; unsafe chars dropped', () => {
+  const { api } = load();
+  const md = (input) => api.renderMessageToMarkdown({ content: [{ type: 'tool_use', name: 't', input }] });
+  assert.match(md({ language: 'python', content: 'a\nb' }), /```python\na\nb\n```$/);
+  assert.match(md({ path: '/x/main.rs', file_text: 'a\nb' }), /`file_text`:\n\n```rs\na\nb\n```$/);
+  assert.match(md({ type: 'text/markdown', content: 'a\nb' }), /```markdown\na\nb\n```$/);
+  assert.match(md({ language: 'py <x>`', content: 'a\nb' }), /```pyx\na\nb\n```$/);
+  assert.match(md({ language: 7, type: null, content: 'a\nb' }), /\n```\na\nb\n```$/);
+  // Every string field with a newline is pulled out; when nothing is left, no JSON block.
+  assert.equal(md({ old_str: 'a\nb', new_str: 'c\nd' }),
+    '**→ tool_use: `t`**\n\n`old_str`:\n\n```\na\nb\n```\n\n`new_str`:\n\n```\nc\nd\n```');
+});
+
+test('cut55 item 2: single-line and non-object inputs render as before', () => {
+  const { api } = load();
+  const md = (input) => api.renderMessageToMarkdown({ content: [{ type: 'tool_use', name: 'calculator', input }] });
+  assert.equal(md({ expr: '1+1' }), '**→ tool_use: `calculator`**\n\n```json\n{\n  "expr": "1+1"\n}\n```');
+  assert.equal(md(['a\nb']), '**→ tool_use: `calculator`**\n\n```json\n[\n  "a\\nb"\n]\n```');
+  assert.equal(md('a\nb'), '**→ tool_use: `calculator`**\n\n```json\n"a\\nb"\n```');
+  assert.equal(md({ nested: { s: 'a\nb' } }), '**→ tool_use: `calculator`**\n\n```json\n{\n  "nested": {\n    "s": "a\\nb"\n  }\n}\n```');
+  assert.equal(md(null), '**→ tool_use: `calculator`**\n\n```json\n\n```');
+});
+
+test('cut55 item 2: hostile artifact code and keys stay escaped in HTML', () => {
+  const { api } = load();
+  const b = body(html(api, [{ type: 'tool_use', name: 'artifacts',
+    input: { '<b>k</b>': '<script>alert(1)</script>\n</pre>', language: '"><script>' } }]));
+  assert.doesNotMatch(b, /<script|<b>|<\/pre>\n<\/code>/);
+  assert.ok(b.includes('<code>&lt;b&gt;k&lt;/b&gt;</code>'));
+  assert.ok(b.includes('data-lang="script"'));
+});
+
+test('cut55 item 2: the tool toggle still hides artifacts', () => {
+  const { api } = load({ gmStore: { includeToolUse: false } });
+  assert.equal(api.renderMessageToMarkdown({ content: [ARTIFACT, { type: 'text', text: 'ok' }] }), 'ok');
+  assert.doesNotMatch(body(html(api, [ARTIFACT, { type: 'text', text: 'ok' }])), /import React/);
+});
+
+// ---------- audit 3 (cut55) item 3: citation and search-result sources ----------
+// The live citation and search-result shapes are unconfirmed; these are synthetic inputs.
+
+const CITED = { type: 'text', text: 'X is true.', citations: [{ url: 'https://ex.org/a', title: 'A' }] };
+const SEARCH = { type: 'tool_result', content: [{ type: 'knowledge', title: 'A', url: 'https://ex.org/a', text: 'snippet' }] };
+
+test('cut55 item 3: text-block citations are listed as sources in Markdown', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [CITED] });
+  assert.equal(md, 'X is true.\n\n**Sources**\n\n1. [A](<https://ex.org/a>)');
+});
+
+test('cut55 item 3: text-block citations are listed as linked sources in HTML', () => {
+  const { api } = load();
+  const b = body(html(api, [CITED]));
+  assert.equal(b, '<p>X is true.</p>\n<p class="label">Sources</p>\n'
+    + '<ol class="sources"><li><a href="https://ex.org/a" rel="noopener noreferrer">A</a></li></ol>');
+});
+
+test('cut55 item 3: search-result title and url are kept in tool results', () => {
+  const { api } = load();
+  const md = api.renderMessageToMarkdown({ content: [SEARCH] });
+  assert.equal(md, '**← tool_result**\n\n```\nA — https://ex.org/a\nsnippet\n```');
+  const b = body(html(api, [SEARCH]));
+  assert.ok(b.includes('<code>A — https://ex.org/a\nsnippet</code>'), b);
+  const only = (p) => api.renderMessageToMarkdown({ content: [{ type: 'tool_result', content: [p] }] });
+  assert.match(only({ text: 's', url: 'https://ex.org/b' }), /```\nhttps:\/\/ex\.org\/b\ns\n```/);
+  assert.match(only({ text: 's', title: 'T', url: 9 }), /```\nT\ns\n```/);
+  assert.match(only({ type: 'text', text: 's' }), /```\ns\n```/);
+});
+
+test('cut55 item 3: sources are de-duplicated across blocks and tolerate odd shapes', () => {
+  const { api } = load();
+  const content = [
+    { type: 'text', text: 'one', citations: [{ url: 'https://ex.org/a', title: 'A' }, null, 'x', { foo: 1 }] },
+    { type: 'text', text: 'two', citations: [{ url: 'https://ex.org/a', title: 'A again' }, { title: 'No URL' },
+      { url: 'javascript:alert(1)', title: 'JS' }, { url: 'https://ex.org/b' }] },
+    { type: 'text', text: 'three', citations: 'not-an-array' },
+    { type: 'text', text: 'four', citations: null },
+  ];
+  const md = api.renderMessageToMarkdown({ content });
+  assert.equal(md, 'one\n\ntwo\n\nthree\n\nfour\n\n**Sources**\n\n'
+    + '1. [A](<https://ex.org/a>)\n2. No URL\n3. JS: javascript:alert(1)\n4. [https://ex.org/b](<https://ex.org/b>)');
+  const b = body(html(api, content));
+  assert.equal((b.match(/<li>/g) ?? []).length, 4);
+  assert.ok(b.includes('<li>JS: javascript:alert(1)</li>'));
+  assert.ok(b.includes('<li>No URL</li>'));
+  assert.doesNotMatch(b, /href="javascript/);
+  assert.equal(api.renderMessageToMarkdown({ content: [{ type: 'text', text: 'x', citations: [{}] }] }), 'x');
+});
+
+test('cut55 item 3: hostile citation titles and urls stay escaped', () => {
+  const { api } = load();
+  const c = { type: 'text', text: 'x', citations: [
+    { url: 'https://ex.org/"><script>alert(1)</script> )', title: '<img src=x>*[t](u)*\nnext' }] };
+  const md = api.renderMessageToMarkdown({ content: [c] });
+  assert.equal(md, 'x\n\n**Sources**\n\n1. [<img src=x>\\*\\[t\\](u)\\* next](<https://ex.org/%22%3E%3Cscript%3Ealert(1)%3C/script%3E%20)>)');
+  const page = html(api, [c]);
+  assert.doesNotMatch(page, /<script|<img/i);
+  assert.ok(page.includes('href="https://ex.org/&quot;&gt;&lt;script&gt;'));
+  assert.ok(page.includes(CSP));
+});
+
+test('cut55 item 3: redacted citation urls are shown as text, not links', async () => {
+  const { load: _l, jsonRes } = require('./helpers/harness');
+  const chat = {
+    uuid: '11111111-1111-4111-8111-111111111111', name: 'c', current_leaf_message_uuid: 'm1',
+    chat_messages: [{ uuid: 'm1', parent_message_uuid: '00000000-0000-4000-8000-000000000000', sender: 'assistant',
+      created_at: '2030-01-01T00:00:00Z', content: [CITED, SEARCH] }],
+  };
+  const env = _l({
+    pathname: `/chat/${chat.uuid}`, gmStore: { redactUrls: true },
+    fetch: async (url) => (url.endsWith('/usage') ? jsonRes(500, {}) : jsonRes(200, structuredClone(chat))),
+  });
+  await env.api.startExport('html');
+  const page = env.blobs[0].parts.join('');
+  assert.doesNotMatch(page, /ex\.org/);
+  assert.ok(page.includes('<li>A: [redacted]</li>'), page);
+  assert.ok(page.includes('A — [redacted]\nsnippet'));
+});
