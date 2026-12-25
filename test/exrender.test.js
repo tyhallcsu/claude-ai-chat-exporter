@@ -225,3 +225,12 @@ test('item 5: owned-chat HTML export has no raw Markdown markup', async () => {
   assert.match(page, /blockquote\.thinking \{/);
   assert.doesNotMatch(page, /<script/i);
 });
+
+test('html: a message that could not be copied renders as a placeholder, not raw Markdown', () => {
+  const { api } = load();
+  const html = api.buildHtml([
+    { sender: 'assistant', created_at: null, missed: true, content: [{ type: 'text', text: '*[message 2 could not be copied]*' }] },
+  ], { title: 'T' });
+  assert.ok(html.includes('<p class="placeholder">[message 2 could not be copied]</p>'));
+  assert.ok(!html.includes('*['));
+});
