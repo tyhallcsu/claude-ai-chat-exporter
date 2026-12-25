@@ -429,3 +429,30 @@ test('cut70 the ZIP file limit is watched during the batch: the ZIP and manifest
   for (const c of m2.chats.slice(1)) assert.equal(c.reason, 'Archive file limit reached.');
   assert.deepEqual(parseZip(blobBytes(tight.blobs[0])).map((e) => e.name).length, 3);
 });
+
+// ---------- review: a ZIP that holds every chat is not reported as full ----------
+
+test('review a project ZIP that fits every chat with a few bytes to spare ends in success', async () => {
+  const probe = sizedEnv([0, 0, 0]);
+  await probe.api.startProjectExport();
+  const used = parseZip(blobBytes(probe.blobs[0])).filter((e) => e.name !== 'manifest.json')
+    .reduce((n, e) => n + e.data.length, 0);
+  const env = sizedEnv([0, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: used + 10 });
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', 'ok']);
+  assert.equal(manifest.exported, 3);
+  assert.equal('archive_full' in manifest, false, 'nothing was left out');
+  assert.equal(statusEl(env).getAttribute('data-state'), 'success');
+  assert.doesNotMatch(statusEl(env).children[0].textContent, /limit was reached/);
+});
+
+test('review a project ZIP whose last chat takes the last file slot ends in success', async () => {
+  // 3 chats x 2 entries + manifest = 7 entries: exactly the limit.
+  const env = sizedEnv([0, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipEntryLimit: 7 });
+  assert.equal(parseZip(blobBytes(env.blobs[0])).length, 7);
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', 'ok']);
+  assert.equal('archive_full' in manifest, false, 'nothing was left out');
+  assert.equal(statusEl(env).getAttribute('data-state'), 'success');
+  assert.doesNotMatch(statusEl(env).children[0].textContent, /limit was reached/);
+});
