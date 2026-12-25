@@ -71,3 +71,42 @@ export const projectChats = [
   entry(CHAT_GONE, '2030-01-04T10:00:00Z'),
   entry(CHAT_C, '2030-01-03T10:00:10Z'),
 ];
+
+// Owned chat whose text is markup: the HTML export must show it, not run it.
+export const CHAT_XSS = 'eeeeeeee-e2e0-4000-8000-000000000005';
+chats[CHAT_XSS] = {
+  uuid: CHAT_XSS,
+  name: 'E2E <b>markup</b> chat',
+  model: 'example-model',
+  chat_messages: [
+    { uuid: 'x1', sender: 'human', index: 0, created_at: '2030-01-05T10:00:00Z',
+      content: text('Try <script>alert("e2e-script")</script> and <img src="/e2e/xss.png" onerror="alert(\'e2e-img\')">') },
+    { uuid: 'x2', sender: 'assistant', index: 1, created_at: '2030-01-05T10:00:10Z',
+      content: text('Raw tags: <iframe src="/e2e/xss-frame"></iframe> <a href="javascript:alert(3)">link</a>') },
+  ],
+};
+
+// Shared chat (claude.ai/share/<id>): GET chat_snapshots/<id> returns a
+// snapshot whose messages sit at the top level.
+export const SHARE = 'ffffffff-e2e0-4000-8000-000000000006';
+export const snapshots = {
+  [SHARE]: {
+    uuid: SHARE,
+    snapshot_name: 'E2E shared chat',
+    chat_messages: [1, 2, 3, 4, 5].map((n) => ({
+      uuid: `s${n}`, sender: n % 2 ? 'human' : 'assistant', index: n - 1,
+      created_at: `2030-01-06T10:00:0${n}Z`, content: text(`Shared message ${n}`),
+    })),
+  },
+};
+
+// Chat the REST API and the RPC route both 404 on; its page carries
+// message action bars whose copy buttons write to the clipboard, so only
+// the copy-button fallback can export it.
+export const CHAT_DOM = '99999999-e2e0-4000-8000-000000000007';
+export const domTurns = [
+  { role: 'human', text: 'DOM question one' },
+  { role: 'assistant', text: 'DOM answer one' },
+  { role: 'human', text: 'DOM question two' },
+  { role: 'assistant', text: 'DOM answer two' },
+];
