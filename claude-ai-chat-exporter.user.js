@@ -3041,7 +3041,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
     window.addEventListener('keydown', (e) => {
       // e.code too: on macOS Option+Shift+E types '´', so e.key isn't 'E'.
-      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e' || e.code === 'KeyE')) {
+      // But not when the key types another letter (Polish layouts: 'Ę').
+      const typesLetter = /^\p{L}$/u.test(e.key ?? '');
+      if (e.altKey && e.shiftKey && (e.key === 'E' || e.key === 'e' || (e.code === 'KeyE' && !typesLetter))) {
         e.preventDefault();
         void startExport();
       }
