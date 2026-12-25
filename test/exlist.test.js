@@ -266,6 +266,7 @@ function flakyProject(chatAnswer) {
         seen[m[1]] = (seen[m[1]] ?? 0) + 1;
         const r = chatAnswer(m[1], seen[m[1]]);
         if (r === 'reject') throw new TypeError('Failed to fetch');
+        if (typeof r === 'object') return r;
         return r ? jsonRes(r, {}) : jsonRes(200, chatData(m[1]));
       }
       return jsonRes(404, {});
@@ -301,4 +302,33 @@ test('exlist: 401, 403 and 404 are never retried', async () => {
     assert.equal(seen['chat-1'], 1, String(code));
     assert.equal(manifest.chats[0].status, 'failed');
   }
+});
+
+// ---------- cut56 item 4: a body that fails mid-read is a network error ----------
+
+const bodyFails = (err) => ({ status: 200, ok: true, json: async () => { throw err; } });
+
+test('exlist: a body read that rejects with TypeError is an API network error, and retried', async () => {
+  const env = load({ fetch: async () => bodyFails(new TypeError('network error')) });
+  const err = await env.api.fetchProjectChat('chat-1').then(() => null, (e) => e);
+  assert.equal(err.message, 'API network error');
+  assert.equal(err.network, true);
+
+  const { env: env2, seen } = flakyProject((id, n) => (id === 'chat-1' && n === 1 ? bodyFails(new TypeError('network error')) : 0));
+  const manifest = await env2.api.startProjectExport('markdown');
+  assert.equal(seen['chat-1'], 2);
+  assert.equal(manifest.chats[0].status, 'ok');
+  assert.equal(manifest.failed, 0);
+});
+
+test('exlist: a body that is not JSON (SyntaxError) is still 200 non-JSON and not retried', async () => {
+  const env = load({ fetch: async () => bodyFails(new SyntaxError('Unexpected token <')) });
+  const err = await env.api.fetchProjectChat('chat-1').then(() => null, (e) => e);
+  assert.equal(err.message, 'API returned 200 non-JSON');
+  assert.notEqual(err.network, true);
+
+  const { env: env2, seen } = flakyProject((id) => (id === 'chat-1' ? bodyFails(new SyntaxError('Unexpected token <')) : 0));
+  const manifest = await env2.api.startProjectExport('markdown');
+  assert.equal(seen['chat-1'], 1);
+  assert.equal(manifest.chats[0].error, 'API returned 200 non-JSON');
 });
