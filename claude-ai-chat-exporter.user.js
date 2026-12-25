@@ -670,10 +670,16 @@
     const out = await paged(`${base}/conversations_v2`, 'conversations_v2');
     if (out) { out.push(...keep(entries)); return out; }
     if (!plain) throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
-    const kept = keep(entries);
-    return more
-      ? Object.assign(kept, { incomplete: true, incompleteReason: `conversations has more pages; ${failures.at(-1)}` })
-      : kept;
+    // v2 failed. An empty plain answer is "no chats" only when v2 is missing
+    // (404); any other failure is reported, never shown as an empty project.
+    // Plain entries that weren't the whole answer are kept, flagged.
+    const v2Failure = failures.at(-1);
+    if (!entries.length) {
+      if (/ 404$/.test(v2Failure)) return [];
+      throw new Error(`Could not list this project's chats (${failures.join(', ')}).`);
+    }
+    const why = more ? 'conversations has more pages' : 'conversations returned a full page';
+    return Object.assign(keep(entries), { incomplete: true, incompleteReason: `${why}; ${v2Failure}` });
   }
 
   // Lists the account's recent chats (#25) with GETs only, through the same
