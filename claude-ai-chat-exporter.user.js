@@ -1209,7 +1209,8 @@
   // The live citation shape is unconfirmed: url and title (or document_title)
   // are read when they are strings, and anything else is skipped as before.
   // Redaction runs before rendering, so a key with "[redacted]" in it no longer
-  // tells sources apart: such sources are all kept, never merged.
+  // tells sources apart: such sources are keyed by url and title together, so
+  // distinct ones are kept and only entries that render the same are merged.
   function messageSources(parts) {
     const seen = new Set();
     const out = [];
@@ -1220,12 +1221,10 @@
         const url = typeof c.url === 'string' ? c.url.trim() : '';
         const rawTitle = typeof c.title === 'string' ? c.title : typeof c.document_title === 'string' ? c.document_title : '';
         const title = rawTitle.replace(/\s*\n\s*/g, ' ').trim();
-        const key = url || title;
-        if (!key) continue;
-        if (!key.includes(REDACTED)) {
-          if (seen.has(key)) continue;
-          seen.add(key);
-        }
+        if (!url && !title) continue;
+        const key = (url || title).includes(REDACTED) ? `${url}\n${title}` : url || title;
+        if (seen.has(key)) continue;
+        seen.add(key);
         out.push({ url, title, link: /^https?:\/\/\S/i.test(url) });
       }
     }
@@ -1237,11 +1236,19 @@
     return s.title && s.url ? `${s.title}: ${s.url}` : s.title || s.url;
   }
 
+  // Source labels keep the redaction marker as "[redacted]", the same text as
+  // everywhere else in the export; a "(" or ":" right after it is escaped so
+  // it can't become a link or a link reference definition.
+  function escapeSourceMarkdown(value) {
+    return String(value).split(REDACTED).map(escapeMarkdownInline).join(REDACTED)
+      .replace(/\[redacted\](?=[(:])/g, `${REDACTED}\\`);
+  }
+
   function sourcesMarkdown(sources) {
     const items = sources.map((s, i) => {
-      if (!s.link) return `${i + 1}. ${escapeMarkdownInline(sourceText(s))}`;
+      if (!s.link) return `${i + 1}. ${escapeSourceMarkdown(sourceText(s))}`;
       const dest = s.url.replace(/[\s<>"\\]/g, (c) => encodeURIComponent(c));
-      return `${i + 1}. [${escapeMarkdownInline(s.title || s.url)}](<${dest}>)`;
+      return `${i + 1}. [${escapeSourceMarkdown(s.title || s.url)}](<${dest}>)`;
     });
     return `**Sources**\n\n${items.join('\n')}`;
   }

@@ -484,11 +484,11 @@ test('pr87 D1: url keys that are partly redacted do not merge distinct sources (
   assert.doesNotMatch(md, /C again|\n4\. /);
 });
 
-test('pr87 D1: title keys (no url) that are redacted do not merge distinct sources', async () => {
+test('pr87 D2: title keys (no url) that redact to the same text are one source', async () => {
   const page = await exportRedacted([{ type: 'text', text: 'x', citations: [
     { title: 'Secret one' }, { title: 'Secret two' }, { title: 'Plain' }, { title: 'Plain' }] }],
   { redactCustom: '/Secret \\w+/' }, 'html');
   assert.doesNotMatch(page, /Secret/);
-  assert.equal((page.match(/<li>\[redacted\]<\/li>/g) ?? []).length, 2, page);
+  assert.equal((page.match(/<li>\[redacted\]<\/li>/g) ?? []).length, 1, page);
   assert.equal((page.match(/<li>Plain<\/li>/g) ?? []).length, 1);
 });
