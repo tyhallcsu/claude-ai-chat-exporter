@@ -455,3 +455,40 @@ test('cut55 item 3: redacted citation urls are shown as text, not links', async 
   assert.ok(page.includes('<li>A: [redacted]</li>'), page);
   assert.ok(page.includes('A — [redacted]\nsnippet'));
 });
+
+// PR #87 review D1 siblings: a de-dup key with "[redacted]" in it no longer
+// identifies a source, so those sources are kept apart (both key branches).
+const exportRedacted = async (content, gmStore, format) => {
+  const { load: _l, jsonRes } = require('./helpers/harness');
+  const chat = {
+    uuid: '11111111-1111-4111-8111-111111111111', name: 'c', current_leaf_message_uuid: 'm1',
+    chat_messages: [{ uuid: 'm1', parent_message_uuid: '00000000-0000-4000-8000-000000000000', sender: 'assistant',
+      created_at: '2030-01-01T00:00:00Z', content }],
+  };
+  const env = _l({
+    pathname: `/chat/${chat.uuid}`, gmStore,
+    fetch: async (url) => (url.endsWith('/usage') ? jsonRes(500, {}) : jsonRes(200, structuredClone(chat))),
+  });
+  await env.api.startExport(format);
+  return env.blobs[0].parts.join('');
+};
+
+test('pr87 D1: url keys that are partly redacted do not merge distinct sources (Markdown)', async () => {
+  const md = await exportRedacted([{ type: 'text', text: 'x', citations: [
+    { url: 'https://ex.org/a?u=al@x.com', title: 'Alpha' }, { url: 'https://ex.org/a?u=bo@x.com', title: 'Beta' },
+    { url: 'https://ex.org/c', title: 'C' }, { url: 'https://ex.org/c', title: 'C again' }] }], { redactEmails: true }, 'md');
+  assert.doesNotMatch(md, /al@x|bo@x/);
+  assert.ok(md.includes('1. [Alpha](<https://ex.org/a?u=[redacted]>)'), md);
+  assert.ok(md.includes('2. [Beta](<https://ex.org/a?u=[redacted]>)'), md);
+  assert.ok(md.includes('3. [C](<https://ex.org/c>)'), md);
+  assert.doesNotMatch(md, /C again|\n4\. /);
+});
+
+test('pr87 D1: title keys (no url) that are redacted do not merge distinct sources', async () => {
+  const page = await exportRedacted([{ type: 'text', text: 'x', citations: [
+    { title: 'Secret one' }, { title: 'Secret two' }, { title: 'Plain' }, { title: 'Plain' }] }],
+  { redactCustom: '/Secret \\w+/' }, 'html');
+  assert.doesNotMatch(page, /Secret/);
+  assert.equal((page.match(/<li>\[redacted\]<\/li>/g) ?? []).length, 2, page);
+  assert.equal((page.match(/<li>Plain<\/li>/g) ?? []).length, 1);
+});
