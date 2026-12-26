@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Claude AI Chat Exporter
 // @namespace    https://github.com/tyhallcsu/claude-ai-chat-exporter
-// @version      2026.12.15.1
+// @version      2026.12.26.1
 // @description  Export Claude AI conversations to Markdown, JSON, or HTML. API-first with DOM fallback; supports thinking blocks, tool use, attachments, and branched threads.
 // @author       sharmanhall
 // @homepageURL  https://github.com/tyhallcsu/claude-ai-chat-exporter
@@ -23,7 +23,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '2026.12.15.1';
+  const VERSION = '2026.12.26.1';
 
   const DEFAULTS = {
     format: 'markdown',      // 'markdown' | 'json' | 'html'
@@ -1235,7 +1235,7 @@
   }
 
   // Sources cited by a message's text blocks, de-duplicated by URL (or title).
-  // The live citation shape is unconfirmed: url and title (or document_title)
+  // Live citations carry url and title as strings; those (or document_title)
   // are read when they are strings, and anything else is skipped as before.
   // Redaction runs before rendering, so a key with "[redacted]" in it no longer
   // tells sources apart: such sources are keyed by url and title together, so
