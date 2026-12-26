@@ -484,3 +484,64 @@ test('review a ZIP that left out an oversized chat is still full when the last c
   assert.equal(manifest.archive_full, true);
   assert.equal(statusEl(env).getAttribute('data-state'), 'error');
 });
+
+// ---------- a run of chats skipped for size ends the batch ----------
+
+// Picked chats c0..cN; chat k's question is `pad[k]` characters long.
+function streakEnv(pad) {
+  const chats = pad.map((_, k) => ({ id: `c${k}`, name: `Chat ${k}` }));
+  const env = load({
+    pathname: '/recents', fakeClock: true, gmStore: { projectZip: true, format: 'markdown' },
+    fetch: async (url) => {
+      const m = url.match(/chat_conversations\/c(\d+)\?/);
+      if (!m) return jsonRes(404, {});
+      const k = Number(m[1]);
+      return jsonRes(200, {
+        uuid: `c${k}`, name: `Chat ${k}`, current_leaf_message_uuid: 'm1',
+        chat_messages: [{ uuid: 'm1', parent_message_uuid: null, sender: 'human', index: 0,
+          content: [{ type: 'text', text: `Q ${'x'.repeat(pad[k])}` }] }],
+      });
+    },
+  });
+  return { env, picked: { chats, label: 'Picked' } };
+}
+
+async function streakBudget() {
+  const probe = streakEnv([0, 2000]);
+  await probe.env.api.startProjectExport(null, probe.picked);
+  return parseZip(blobBytes(probe.env.blobs[0])).filter((e) => e.name !== 'manifest.json')
+    .reduce((n, e) => n + e.data.length, 0) + 1500;
+}
+
+test('a ZIP stops after 10 chats in a row are skipped for size, even with a tiny chat in it', async () => {
+  const budget = await streakBudget();
+  const { env, picked } = streakEnv([0, 2000, ...Array(20).fill(5000)]);
+  const manifest = await env.api.startProjectExport(null, picked, { zipBudget: budget });
+  assert.equal(chatFetches(env), 12, env.fetchCalls.join('\n'));
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', ...Array(20).fill('skipped')]);
+  for (const c of manifest.chats.slice(2)) assert.equal(c.reason, 'Archive size limit reached.');
+  assert.equal(manifest.archive_full, true);
+  assert.equal(manifest.cancelled, false);
+  assert.equal(statusEl(env).getAttribute('data-state'), 'error');
+});
+
+test('a chat that fits inside a run of skips is added and starts the count again', async () => {
+  const budget = await streakBudget();
+  const pad = [0, 2000, ...Array(5).fill(5000), 0, ...Array(14).fill(5000)];
+  const { env, picked } = streakEnv(pad);
+  const manifest = await env.api.startProjectExport(null, picked, { zipBudget: budget });
+  // 2 + 5 skipped + the small chat + 10 more skipped, then the batch stops.
+  assert.equal(chatFetches(env), 18, env.fetchCalls.join('\n'));
+  assert.equal(manifest.chats[7].status, 'ok');
+  assert.equal(manifest.exported, 3);
+  assert.ok(manifest.chats.slice(8).every((c) => c.status === 'skipped'));
+  assert.equal(manifest.archive_full, true);
+});
+
+test('nine skips in a row do not stop the batch', async () => {
+  const budget = await streakBudget();
+  const { env, picked } = streakEnv([0, 2000, ...Array(9).fill(5000), 0]);
+  const manifest = await env.api.startProjectExport(null, picked, { zipBudget: budget });
+  assert.equal(chatFetches(env), 12);
+  assert.equal(manifest.chats.at(-1).status, 'ok');
+});

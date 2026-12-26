@@ -1860,9 +1860,12 @@ ${rows}
   const ZIP_FULL_REASON = 'Archive size limit reached.';
   const ZIP_MAX_ENTRIES = 0xffff;
   const ZIP_FILES_REASON = 'Archive file limit reached.';
-  // A batch ZIP with less than this left (or less than its smallest chat so
-  // far) counts as full: later chats would only be fetched to be skipped.
+  // A batch ZIP with less than this left and less than its smallest chat so
+  // far counts as full: later chats would only be fetched to be skipped.
   const ZIP_NEARLY_FULL = 64 * 1024;
+  // So does one that has skipped this many chats in a row for size: a tiny
+  // chat early on can keep the rule above from ever firing.
+  const ZIP_SKIP_STREAK = 10;
   const TEXT_EXTS = /\.(txt|md|markdown|csv|tsv|json|jsonl|xml|html?|css|js|ts|py|rb|go|rs|java|c|cpp|h|sh|ya?ml|toml|ini|log|sql)$/i;
 
   let crcTable = null;
@@ -3199,9 +3202,10 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       // One ZIP (#24): files are collected here and downloaded once at the end.
       const names = uniqueNamer();
       // full: the reason the archive stopped the batch, or null; smallest:
-      // the smallest chat file added so far.
+      // the smallest chat file added so far; streak: chats skipped for size
+      // in a row.
       const zip = prefs.projectZip
-        ? { entries: [], unique: uniqueNamer(), budget: { left: zipBudget }, full: null, smallest: Infinity }
+        ? { entries: [], unique: uniqueNamer(), budget: { left: zipBudget }, full: null, smallest: Infinity, streak: 0 }
         : null;
       // Stops the batch: later chats stay unfetched and are listed skipped.
       const fillZip = (reason) => { zip.full = reason; ctl.cancelled = true; };
@@ -3227,8 +3231,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         if (zip) {
           const bytes = new TextEncoder().encode(content);
           // A chat too big for what is left is skipped alone; smaller later
-          // chats may still fit.
-          if (bytes.length > zip.budget.left) return { skipped: ZIP_FULL_REASON };
+          // chats may still fit, unless ZIP_SKIP_STREAK chats in a row didn't.
+          if (bytes.length > zip.budget.left) {
+            if (++zip.streak >= ZIP_SKIP_STREAK && i + 1 < total) fillZip(ZIP_FULL_REASON);
+            return { skipped: ZIP_FULL_REASON };
+          }
           const filename = zip.unique(`${base}.${ext}`);
           const budget = { left: zip.budget.left - bytes.length };
           const atts = collectAttachments(thread, { dir: `${base}_attachments`, unique: zip.unique, budget });
@@ -3239,6 +3246,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
             return { skipped: ZIP_FILES_REASON };
           }
           zip.budget.left = budget.left;
+          zip.streak = 0;
           zip.smallest = Math.min(zip.smallest, bytes.length);
           zip.entries.push({ name: filename, data: bytes }, ...atts.files);
           // Only a chat left out makes the archive full: after the last chat
