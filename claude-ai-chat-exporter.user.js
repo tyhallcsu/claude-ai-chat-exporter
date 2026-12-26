@@ -1063,9 +1063,16 @@
 
   // ---------- thread walk ----------
 
+  // claude.ai's parent_message_uuid for the first message of a chat.
+  const ROOT_PARENT_UUID = '00000000-0000-4000-8000-000000000000';
+  const THREAD_GAP = "incomplete: the oldest message's parent is not in the API response, so earlier messages may be missing";
+  const THREAD_GAP_SHORT = 'thread incomplete: earlier messages may be missing';
+
   // Claude conversations are trees (editing a message creates a new branch).
   // Walk from the current leaf back through parent_message_uuid to get the
-  // active thread only, then reverse for chronological order.
+  // active thread only, then reverse for chronological order. A walk that
+  // ends on a parent that is neither in the response nor the root sentinel
+  // lost the start of the thread: the result gets incomplete: true.
   function buildActiveThread(data) {
     const messages = data?.chat_messages ?? [];
     if (!messages.length) return [];
@@ -1088,6 +1095,8 @@
       ordered.push(cursor);
       cursor = cursor.parent_message_uuid ? byUuid.get(cursor.parent_message_uuid) : null;
     }
+    const parent = ordered.at(-1)?.parent_message_uuid;
+    if (parent && parent !== ROOT_PARENT_UUID && !byUuid.has(parent)) ordered.incomplete = true;
     return ordered.reverse();
   }
 
@@ -1366,6 +1375,7 @@
       meta.redaction ? `- **Redacted:** ${meta.redaction.join(', ')}` : null,
       meta.missed ? `- **Missed:** ${missedText(meta.missed)}` : null,
       meta.extraction ? `- **Read from:** ${meta.extraction} (${extractionNote(meta.extraction)})` : null,
+      meta.threadIncomplete ? `- **Thread:** ${THREAD_GAP}` : null,
       '',
       '---',
       '',
@@ -1408,6 +1418,7 @@
       ...(meta.redaction ? { redaction: meta.redaction } : {}),
       ...(meta.missed ? { missed_messages: meta.missed } : {}),
       ...(meta.extraction ? { extraction: meta.extraction } : {}),
+      ...(meta.threadIncomplete ? { thread_incomplete: true } : {}),
       messages: thread.map((m) => (m.omitted ? { omitted: true, count: m.count, from: m.from, to: m.to } : {
         ...(m.position ? { position: m.position } : {}),
         ...(m.missed ? { missed: true } : {}),
@@ -1714,7 +1725,7 @@
 </style>
 <h1>${escapeHtml(meta.title)}</h1>
 <div class="meta">Exported ${escapeHtml(new Date().toLocaleString())} · Claude AI Chat Exporter v${VERSION}${meta.selection ? ` · ${meta.selection.selected} of ${meta.selection.total} messages` : ''}${meta.redaction ? ` · redacted: ${escapeHtml(meta.redaction.join(', '))}` : ''}${meta.missed ? ` · ${missedText(meta.missed)}` : ''}${meta.extraction ? ` · read from the ${escapeHtml(meta.extraction)} (${extractionNote(meta.extraction)})` : ''}${meta.url ? ` · <a href="${escapeHtml(meta.url)}">source</a>` : ''}</div>
-${rows}
+${meta.threadIncomplete ? `<div class="meta">Thread: ${escapeHtml(THREAD_GAP)}</div>\n` : ''}${rows}
 `;
   }
 
@@ -2968,6 +2979,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const missed = thread.filter((m) => m.missed).length;
       const prepared = prepareExport(thread, {
         title: chatTitle, url, ...(missed ? { missed } : {}),
+        ...(thread.incomplete ? { threadIncomplete: true } : {}),
         ...extractionMeta(data, source),
       }, rules);
       const { content } = renderExport(prepared.thread, prepared.meta, data, format);
@@ -2983,6 +2995,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const n = thread.length;
       info.textContent = `${name} · ${n} message${n === 1 ? '' : 's'} · ${formatBytes(utf8(content).length)}` +
         (source ? ` · source: ${source}` : '') + (missed ? ` · ${missedText(missed)}` : '') +
+        (thread.incomplete ? ` · ${THREAD_GAP_SHORT}` : '') +
         (shown === content ? '' : ` · preview truncated to the first ${formatBytes(utf8(shown).length)}; Download and Copy export everything`);
       const omit = (prefs.jsonOmit ?? []).filter((k) => JSON_FIELDS.some(([f]) => f === k));
       mode.textContent = [
@@ -3236,8 +3249,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         if (!rawThread.length) throw new Error('No messages were captured.');
         const rawTitle = (data.name?.trim() && !/^new conversation$/i.test(data.name.trim()))
           ? data.name.trim() : (chat.name || 'Claude conversation');
+        const gap = rawThread.incomplete ? { threadIncomplete: true } : {};
         const { thread, meta } = prepareExport(rawThread, {
-          title: rawTitle, url: `https://claude.ai/chat/${chat.id}`, ...extraction,
+          title: rawTitle, url: `https://claude.ai/chat/${chat.id}`, ...extraction, ...gap,
         }, rules);
         const { content, ext, mime } = renderExport(thread, meta, data, format, { archive: !!zip });
         // The id prefix keeps same-title chats from overwriting each other.
@@ -3268,11 +3282,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
           const more = i + 1 < total;
           if (more && zip.entries.length + 1 >= zipEntryLimit) fillZip(ZIP_FILES_REASON);
           else if (more && zip.budget.left < Math.min(ZIP_NEARLY_FULL, zip.smallest)) fillZip(ZIP_FULL_REASON);
-          return { filename, messages: thread.length, attachments: atts.manifest, ...extraction };
+          return { filename, messages: thread.length, attachments: atts.manifest, ...extraction, ...gap };
         }
         const filename = names(`${base}_${stamp}.${ext}`);
         downloadFile(content, filename, mime);
-        return { filename, messages: thread.length, ...extraction };
+        return { filename, messages: thread.length, ...extraction, ...gap };
       }, {
         ctl,
         onProgress: (rs) => { failed = rs.filter((r) => !r.ok).length; },
@@ -3287,6 +3301,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const leftOut = results.reduce((n, r) => n + (r.ok ? attachmentsLeftOut(r.value.attachments) : 0), 0);
       const full = chatsFull || leftOut > 0;
       const exported = results.filter((r) => r.ok && !r.value.skipped).length;
+      const gaps = results.filter((r) => r.ok && r.value.threadIncomplete).length;
       manifest = {
         exporter: 'claude-ai-chat-exporter',
         version: VERSION,
@@ -3311,6 +3326,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
             uuid: chat.id, name, status: 'ok', filename: r.value.filename, messages: r.value.messages,
             ...(r.value.attachments ? { attachments: r.value.attachments } : {}),
             ...(r.value.extraction ? { extraction: r.value.extraction } : {}),
+            ...(r.value.threadIncomplete ? { thread_incomplete: true } : {}),
           };
         }),
       };
@@ -3325,10 +3341,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
 
       const summary = `Exported ${exported} of ${total} chats` +
         (failed ? `, ${failed} failed` : '') + (chatsFull ? `; the archive ${zip.full === ZIP_FILES_REASON ? 'file' : 'size'} limit was reached` : '') +
-        (leftOut ? `; ${attachmentsLeftOutText(leftOut)}` : '') + (cancelled && !stopped ? ', cancelled' : '') +
+        (leftOut ? `; ${attachmentsLeftOutText(leftOut)}` : '') +
+        (gaps ? `; ${gaps} chat${gaps === 1 ? '' : 's'} with an incomplete thread` : '') + (cancelled && !stopped ? ', cancelled' : '') +
         (listWarn ? `; the chat list is incomplete (${listWarn})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
-      setStatusState(statusDiv, failed || cancelled || full || listWarn ? 'error' : 'success');
+      setStatusState(statusDiv, failed || cancelled || full || listWarn ? 'error' : gaps ? 'warning' : 'success');
       text.textContent = summary;
       notify(summary);
       void refreshUsage();
@@ -3445,6 +3462,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         url,
         selection: selected ? { selected: count, total: fullThread.length } : null,
         ...(missed ? { missed } : {}),
+        ...(fullThread.incomplete ? { threadIncomplete: true } : {}),
         ...extractionMeta(data, source),
       });
       const copy = action ? action === 'copy' : prefs.copyInsteadOfDownload;
@@ -3453,6 +3471,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
       const chatZip = archive ? buildChatZip({ content, filename, thread, meta, data, format }, zipBudget) : null;
       const warn = (missed ? ` (${missedText(missed)})` : '') +
+        (fullThread.incomplete ? ` (${THREAD_GAP_SHORT})` : '') +
         (chatZip?.leftOut ? ` (${attachmentsLeftOutText(chatZip.leftOut)})` : '') +
         (fallback ? ` (${FALLBACK_SOURCE}: ${FALLBACK_LOST})` : '');
       // A warning stays on screen like an error; a clean export fades out.
