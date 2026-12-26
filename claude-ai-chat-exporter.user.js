@@ -2018,13 +2018,25 @@ ${rows}
     return { files, manifest };
   }
 
+  // Attachments a ZIP left out for lack of space (not those it never had).
+  function attachmentsLeftOut(manifest) {
+    return (manifest ?? []).filter((a) => a.status === 'skipped' && a.reason === ZIP_FULL_REASON).length;
+  }
+
+  function attachmentsLeftOutText(n) {
+    return `${n} attachment${n === 1 ? '' : 's'} left out for the archive size limit`;
+  }
+
   // A single chat's archive: the export file, its attachments and manifest.json.
-  function buildChatZip({ content, filename, thread, meta, data, format }) {
+  // Returns { parts, leftOut }: the Blob parts and how many attachments did
+  // not fit.
+  function buildChatZip({ content, filename, thread, meta, data, format }, maxBytes = ZIP_MAX_BYTES) {
     const unique = uniqueNamer();
     const exportName = unique(filename);
     const exportBytes = utf8(content);
-    const budget = { left: ZIP_MAX_BYTES - exportBytes.length };
+    const budget = { left: maxBytes - exportBytes.length };
     const atts = collectAttachments(thread, { unique, budget });
+    const leftOut = attachmentsLeftOut(atts.manifest);
     const manifest = {
       exporter: 'claude-ai-chat-exporter',
       version: VERSION,
@@ -2036,14 +2048,16 @@ ${rows}
       ...(meta.missed ? { missed_messages: meta.missed } : {}),
       format,
       export_file: exportName,
+      ...(leftOut ? { archive_full: true } : {}),
       attachments: atts.manifest,
       note: 'Only attachment text the conversation API returned is included. Entries marked "not downloadable" or "skipped" are not in this archive.',
     };
-    return buildZip([
+    const parts = buildZip([
       { name: exportName, data: exportBytes },
       ...atts.files,
       { name: unique('manifest.json'), data: JSON.stringify(manifest, null, 2) },
     ]);
+    return { parts, leftOut };
   }
 
   // ---------- UI ----------
@@ -3267,7 +3281,11 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       // stopped: the archive filled up and ended the batch; full: at least
       // one chat was left out for size.
       const stopped = !!zip?.full;
-      const full = stopped || results.some((r) => r.ok && r.value.skipped);
+      // chatsFull: a chat was left out; attachments left out for space make
+      // the archive full too.
+      const chatsFull = stopped || results.some((r) => r.ok && r.value.skipped);
+      const leftOut = results.reduce((n, r) => n + (r.ok ? attachmentsLeftOut(r.value.attachments) : 0), 0);
+      const full = chatsFull || leftOut > 0;
       const exported = results.filter((r) => r.ok && !r.value.skipped).length;
       manifest = {
         exporter: 'claude-ai-chat-exporter',
@@ -3306,7 +3324,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       }
 
       const summary = `Exported ${exported} of ${total} chats` +
-        (failed ? `, ${failed} failed` : '') + (full ? `; the archive ${zip.full === ZIP_FILES_REASON ? 'file' : 'size'} limit was reached` : '') + (cancelled && !stopped ? ', cancelled' : '') +
+        (failed ? `, ${failed} failed` : '') + (chatsFull ? `; the archive ${zip.full === ZIP_FILES_REASON ? 'file' : 'size'} limit was reached` : '') +
+        (leftOut ? `; ${attachmentsLeftOutText(leftOut)}` : '') + (cancelled && !stopped ? ', cancelled' : '') +
         (listWarn ? `; the chat list is incomplete (${listWarn})` : '') +
         (zip ? '. See manifest.json in the ZIP.' : '. See the manifest file.');
       setStatusState(statusDiv, failed || cancelled || full || listWarn ? 'error' : 'success');
@@ -3402,7 +3421,8 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
   // picked: { data, thread, source, selected } from the selection dialog
   // (#23) or the preview (#22); without it the whole active thread is fetched and
   // exported. action: 'copy' or 'download' overrides the clipboard pref.
-  async function startExport(formatOverride, picked = null, { action = null } = {}) {
+  // zipBudget: the archive byte limit (tests pass small ones).
+  async function startExport(formatOverride, picked = null, { action = null, zipBudget = ZIP_MAX_BYTES } = {}) {
     if (STATE.isExporting) { notify('An export is already running.'); return; }
     STATE.isExporting = true;
     const statusDiv = createStatus();
@@ -3431,7 +3451,9 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
       const archive = prefs.zipArchive && !copy;
       const { content, ext, mime } = renderExport(thread, meta, data, format, { archive });
       const filename = `${sanitizeFilename(meta.title)}_${datestamp()}.${ext}`;
+      const chatZip = archive ? buildChatZip({ content, filename, thread, meta, data, format }, zipBudget) : null;
       const warn = (missed ? ` (${missedText(missed)})` : '') +
+        (chatZip?.leftOut ? ` (${attachmentsLeftOutText(chatZip.leftOut)})` : '') +
         (fallback ? ` (${FALLBACK_SOURCE}: ${FALLBACK_LOST})` : '');
       // A warning stays on screen like an error; a clean export fades out.
       const done = warn ? 'warning' : 'success';
@@ -3444,7 +3466,7 @@ ${P} .tce-count[data-invalid="true"] { color: #ef4444; }
         notify(`Copied ${format} to clipboard${warn}`);
       } else if (archive) {
         const zipName = `${sanitizeFilename(meta.title)}_${datestamp()}.zip`;
-        downloadFile(buildChatZip({ content, filename, thread, meta, data, format }), zipName, 'application/zip');
+        downloadFile(chatZip.parts, zipName, 'application/zip');
         setStatusState(statusDiv, done);
         statusDiv.textContent = `Done. Downloaded ${zipName}${warn}`;
         notify(`Downloaded ${zipName}${warn}`);

@@ -545,3 +545,52 @@ test('nine skips in a row do not stop the batch', async () => {
   assert.equal(chatFetches(env), 12);
   assert.equal(manifest.chats.at(-1).status, 'ok');
 });
+
+// ---------- attachments left out for lack of space ----------
+
+test('a batch ZIP that leaves out an attachment for space is full and names the count', async () => {
+  const probe = sizedEnv([0, 0, 0]);
+  await probe.api.startProjectExport();
+  const used = parseZip(blobBytes(probe.blobs[0])).filter((e) => e.name !== 'manifest.json')
+    .reduce((n, e) => n + e.data.length, 0);
+  // One byte short: chat 3 fits, its 7-byte data.csv does not.
+  const env = sizedEnv([0, 0, 0]);
+  const manifest = await env.api.startProjectExport(null, null, { zipBudget: used - 1 });
+  assert.deepEqual(manifest.chats.map((c) => c.status), ['ok', 'ok', 'ok']);
+  assert.equal(manifest.chats[2].attachments[0].status, 'skipped');
+  assert.equal(manifest.chats[2].attachments[0].reason, 'Archive size limit reached.');
+  assert.equal(manifest.archive_full, true);
+  const zipped = JSON.parse(parseZip(blobBytes(env.blobs[0])).at(-1).text);
+  assert.equal(zipped.archive_full, true);
+  assert.equal(statusEl(env).getAttribute('data-state'), 'error');
+  const summary = statusEl(env).children[0].textContent;
+  assert.match(summary, /1 attachment left out for the archive size limit/);
+  assert.doesNotMatch(summary, /limit was reached/, 'every chat is in the ZIP');
+});
+
+test('attachments with no contents do not make a batch ZIP full', async () => {
+  // projectEnv chats carry photo.jpg, which the API gives no contents for.
+  const env = projectEnv({ projectZip: true, format: 'markdown' });
+  const manifest = await env.api.startProjectExport();
+  assert.ok(manifest.chats.every((c) => c.attachments.some((a) => a.status === 'not downloadable')));
+  assert.equal('archive_full' in manifest, false);
+  assert.equal(statusEl(env).getAttribute('data-state'), 'success');
+});
+
+test('a single-chat ZIP that leaves out an attachment for space ends in a warning with the count', async () => {
+  const probe = chatEnv({ zipArchive: true, format: 'markdown' });
+  await probe.api.startExport();
+  const exportBytes = parseZip(blobBytes(probe.blobs[0]))[0].data.length;
+  assert.equal(statusEl(probe).getAttribute('data-state'), 'success');
+
+  const env = chatEnv({ zipArchive: true, format: 'markdown' });
+  await env.api.startExport(undefined, null, { zipBudget: exportBytes + 1 });
+  const entries = parseZip(blobBytes(env.blobs[0]));
+  assert.deepEqual(entries.map((e) => e.name).slice(1), ['manifest.json']);
+  const manifest = JSON.parse(entries[1].text);
+  assert.equal(manifest.archive_full, true);
+  assert.equal(manifest.attachments[0].status, 'skipped');
+  assert.equal(statusEl(env).getAttribute('data-state'), 'warning');
+  assert.match(statusEl(env).textContent, /\(1 attachment left out for the archive size limit\)$/);
+  assert.match(env.notifications.at(-1).text ?? String(env.notifications.at(-1)), /1 attachment left out/);
+});

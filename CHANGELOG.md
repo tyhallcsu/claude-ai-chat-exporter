@@ -8,6 +8,7 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ### Fixed
 - A project or batch ZIP also stops after 10 chats in a row were skipped for size. A project with one tiny chat almost never hit the old "under both 64 KB and the smallest chat" rule, so every later chat was fetched only to be skipped. A smaller chat that still fits within those 10 is added and starts the count again; the chats not fetched are listed as `skipped` with "Archive size limit reached.", and the manifest has `"archive_full": true`.
+- A ZIP that leaves out attachments for lack of space no longer reports plain success. A project or batch export ends in the error state with the number of attachments left out, and its manifest has `"archive_full": true`; a single-chat ZIP ends in the warning state with the same count and `archive_full` in its manifest. Attachments the API gave no contents for (`not downloadable`) don't count.
 
 ## [2026.12.26.1] - 2026-12-26
 

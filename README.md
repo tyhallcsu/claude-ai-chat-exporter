@@ -159,7 +159,7 @@ Standalone single-file HTML page with light/dark styling. Thinking is a styled q
 
 Options persist across sessions via `GM_setValue`.
 
-ZIP archives are written in the browser with no compression and no extra network requests: they contain only what the conversation API already returned. Attachment text is saved as `<message number>_<file name>` (with `.txt` added when the original wasn't a text file); duplicate names get ` (2)`, ` (3)` and so on. The manifest lists every attachment as `included`, `not downloadable` or `skipped` (over the 256 MB archive limit) and never contains file URLs.
+ZIP archives are written in the browser with no compression and no extra network requests: they contain only what the conversation API already returned. Attachment text is saved as `<message number>_<file name>` (with `.txt` added when the original wasn't a text file); duplicate names get ` (2)`, ` (3)` and so on. The manifest lists every attachment as `included`, `not downloadable` or `skipped` (over the 256 MB archive limit) and never contains file URLs. When attachments are skipped for space, the manifest has `"archive_full": true` and the status says how many were left out.
 
 The thinking, tool, and attachment toggles affect Markdown and HTML rendering. **JSON retains the active thread's raw content and attachment fields even when those toggles are off.** Its structured timestamps are retained too. To leave fields out of JSON, uncheck them under **JSON fields to include** in **⚙ → Preview…**; the raw output stays the default.
 
