@@ -1,12 +1,12 @@
-# Handoff — claude-ai-chat-exporter (updated 2026-12-25)
+# Handoff — claude-ai-chat-exporter (updated 2026-12-26)
 
 Machine-readable state: [`progress.json`](progress.json). History: [`CHANGELOG.md`](CHANGELOG.md), [Releases](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases).
 Worker findings, the Node harness and its fixture: [`docs/notes/`](docs/notes/).
 
 ## Resume point
-**Unreleased on `main` (2026-12-25):** fixes from the [2026-12-24 audit](docs/audits/2026-12-24-next-work.md): #72 (project list and retry), #73 (DOM fallback keeps messages it could not copy), #74 (phone redaction, file names, ZIP limit), #77 (readable HTML export, panel accessibility); from the [second audit](docs/audits/2026-12-24-next-work-2.md): #79 (skipped messages, unknown content, bad dates, HTML content policy), #80 (incomplete chat lists, retries), #81 (ZIP memory and size limit), #82 (browser tests, no userscript change); and from the [third audit](docs/audits/2026-12-25-next-work-3.md) (all nine items done): #84 (local CI script `scripts/ci_local.sh`), #85 (shortcut skips `´` typed in a text field, a new status replaces a finished one), #86 (brief API failures retried once, single-export retry, copy-button fallback labelled in the file), #87 (artifact code as real code blocks, cited sources kept), #88 (browser tests for failed exports, cancel, 429 and focus; no userscript change), #89 (README, CHANGELOG and greasyfork.md match the exporter). See `CHANGELOG.md` "Unreleased". Greasy Fork reads raw `main`, so it can pick up this code on its own, but users get it as an update only when `@version` changes on `main`, which needs the maintainer's OK. Option+Shift+E on macOS passes with a simulated key event but still needs a check on a real Mac keyboard.
+**Released 2026-12-26 as v2026.12.26.1** (release PR #93, which carries the fixes from #92; also #91): fixes from the [2026-12-24 audit](docs/audits/2026-12-24-next-work.md): #72 (project list and retry), #73 (DOM fallback keeps messages it could not copy), #74 (phone redaction, file names, ZIP limit), #77 (readable HTML export, panel accessibility); from the [second audit](docs/audits/2026-12-24-next-work-2.md): #79 (skipped messages, unknown content, bad dates, HTML content policy), #80 (incomplete chat lists, retries), #81 (ZIP memory and size limit), #82 (browser tests, no userscript change); and from the [third audit](docs/audits/2026-12-25-next-work-3.md) (all nine items done): #84 (local CI script `scripts/ci_local.sh`), #85 (shortcut skips `´` typed in a text field, a new status replaces a finished one), #86 (brief API failures retried once, single-export retry, copy-button fallback labelled in the file), #87 (artifact code as real code blocks, cited sources kept), #88 (browser tests for failed exports, cancel, 429 and focus; no userscript change), #89 (README, CHANGELOG and greasyfork.md match the exporter). See `CHANGELOG.md` "Unreleased". Greasy Fork reads raw `main`, so it can pick up this code on its own, but users get it as an update only when `@version` changes on `main`, which needs the maintainer's OK. Option+Shift+E on macOS passes with a simulated key event but still needs a check on a real Mac keyboard.
 
-Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.15.1** (ZIP export #24, chat picker #25, preview + redaction #22, international phone redaction; PRs #53 #55 #56 #58 #59 #60), released 2026-12-15; Greasy Fork auto-syncs from raw `main` (it synced 2026.12.10.1 on its own after several hours).
+Everything is merged to `main`; there's no half-finished code. The latest release is **v2026.12.26.1**; before it, **v2026.12.15.1** (ZIP export #24, chat picker #25, preview + redaction #22, international phone redaction; PRs #53 #55 #56 #58 #59 #60), released 2026-12-15; Greasy Fork auto-syncs from raw `main` (it synced 2026.12.10.1 on its own after several hours).
 
 - Repo path: `~/Documents/GitHub/claude-ai-chat-exporter` (a normal clone, not a worktree). Remote `tyhallcsu/claude-ai-chat-exporter` (public).
 - Branch: `main`.
@@ -28,7 +28,8 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 | Docs/roadmap README (parallel Codex session) | #18–#21 closed as duplicates | #27 | — |
 
 ## Tests and reviews
-- `npm test`: 350 tests, all pass, 0 todo (run 2026-12-25 on `main` at #89); the browser e2e runs in CI (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
+- Live API check, 2026-12-26 (read-only, structure only, 24 chats): no unknown content types; citations carry `url` and `title` strings; the chat lists and conversation reads answered 200. v2026.12.26.1 has not yet been run as an installed userscript on live claude.ai.
+- `npm test`: 373 tests, all pass, 0 todo (run 2026-12-26 at #93); the browser e2e runs in CI (node:test, no dependencies). The writeText-restore bug is fixed (cut18-clip).
 - `node docs/notes/node-harness.js`, run from the repo root: shared export (5 msgs), 403 error, and the `/chat` route all pass.
 - Live in-page run on claude.ai, v2026.09.29.3, loaded with a GM API shim:
   - **Shared chat:** Markdown, HTML and JSON all have 5 messages in order; the HTML has no `<script>`.
@@ -56,7 +57,7 @@ Everything is merged to `main`; there's no half-finished code. The latest releas
 - **The live no-access error on a share link:** covered by unit tests only.
 
 ## To do
-All roadmap items #22–#26 and every item of the third audit have shipped. Next is the release of the unreleased fixes on `main` (a `@version` bump, needs the maintainer's OK). The rest needs a live claude.ai session:
+All roadmap items #22–#26 and every item of the third audit have shipped. The fixes were released as v2026.12.26.1; check that Greasy Fork shows it (it still served 2026.12.15.1 minutes after the merge) and paste the new `greasyfork.md` as the description. The rest needs a live claude.ai session:
 - **ConversationService RPC route (#45, merged):** built against guessed shapes. A live capture has to confirm the method and the request and response shapes; see [`docs/notes/rpc-route.md`](docs/notes/rpc-route.md).
 - **Plain project list (#80):** the response shape of `projects/<id>/conversations` is unconfirmed. A full page without `has_more: false` is treated as possibly incomplete.
 - **Copy-button fallback (#79):** which turns have no copy button is inferred from the fixtures.
