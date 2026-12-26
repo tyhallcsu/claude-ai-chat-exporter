@@ -6,8 +6,10 @@ script's `YYYY.MM.DD.N` scheme and are tagged as `vYYYY.MM.DD.N`.
 
 ## [Unreleased]
 
+## [2026.12.26.1] - 2026-12-26
+
 ### Added
-- Markdown and HTML exports list the sources cited in a message's text under it as **Sources** (links only for `http`/`https` URLs), and a tool-result item keeps its title and URL. Chats read through the RPC route keep their citations too. The live citation shape is unconfirmed.
+- Markdown and HTML exports list the sources cited in a message's text under it as **Sources** (links only for `http`/`https` URLs), and a tool-result item keeps its title and URL. Chats read through the RPC route keep their citations too.
 
 ### Changed
 - HTML export renders thinking as a styled quote, tool calls, tool results and attachments as collapsible `<details>` blocks, and images as a placeholder, instead of showing the exporter's own Markdown markup (`**`, `>`, backticks). Every value stays HTML-escaped; message text keeps the minimal paragraph and code-fence rendering.
