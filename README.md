@@ -30,6 +30,10 @@ Author: [sharmanhall](https://greasyfork.org/en/users/866731-sharmanhall). Mirro
 
 ## Install
 
+**Choose a revision.** The [release archive](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases) holds fixed downloads. The raw link below follows the latest commit on `main`. A version label alone may not distinguish the files. For example, [commit 3c21ece](https://github.com/tyhallcsu/claude-ai-chat-exporter/commit/3c21ece) adds a warning about missing earlier messages after the [2026.12.26.1 release](https://github.com/tyhallcsu/claude-ai-chat-exporter/releases/tag/v2026.12.26.1), while both files declare the same version.
+
+When reporting a missing message, include the install source and revision. Use an invented example and keep real conversations, attachments and account details private.
+
 - **Greasy Fork:** <https://greasyfork.org/en/scripts/574914-claude-ai-chat-exporter>
 - **GitHub raw (direct):** [claude-ai-chat-exporter.user.js](https://github.com/tyhallcsu/claude-ai-chat-exporter/raw/main/claude-ai-chat-exporter.user.js)
 
